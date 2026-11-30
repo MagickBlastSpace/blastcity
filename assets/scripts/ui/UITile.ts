@@ -228,12 +228,15 @@ export class UITile extends Component {
             .call(() => {
                 this.isVisualMovementActive = false;
                 this.visualMovementTween = null;
+
+                if(!isStatus && isValid(this.node, true)) {
+                    this.node.emit('tile_landed');
+                }
             })
             .start();
 
         this.setParticlesIcons(tileType);
     }
-
 
     moveTo(posX: number, posY: number, layout: Node) {
         if(this.isBlocked) {
@@ -244,6 +247,8 @@ export class UITile extends Component {
             return;
         }
 
+        const isFalling = posY < this.currentY;
+
         this.currentX = posX;
         this.currentY = posY;
 
@@ -251,23 +256,36 @@ export class UITile extends Component {
         this.isVisualMovementActive = true;
 
         this.visualMovementTween = tween(this.node)
-            .to(0.05, { scale: new Vec3(0.92, 1.08, 1) }, { easing: 'linear' })
-            .to(this.fallTime, { position: new Vec3(posX, posY, 0) })
+            .to(0.05, {
+                scale: new Vec3(0.92, 1.08, 1)
+            }, { easing: 'linear' })
+            .to(this.fallTime, {
+                position: new Vec3(posX, posY, 0)
+            })
             .call(() => {
                 if(layout.isValid && this.node.isValid) {
                     layout.addChild(this.node);
                 }
             })
-            .to(0.07, { scale: new Vec3(1.03, 0.97, 1) }, { easing: 'elasticInOut' })
-            .to(0.07, { scale: new Vec3(0.97, 1.03, 1) }, { easing: 'elasticInOut' })
-            .to(0.07, { scale: new Vec3(1, 1, 1) }, { easing: 'elasticInOut' })
+            .to(0.07, {
+                scale: new Vec3(1.03, 0.97, 1)
+            }, { easing: 'elasticInOut' })
+            .to(0.07, {
+                scale: new Vec3(0.97, 1.03, 1)
+            }, { easing: 'elasticInOut' })
+            .to(0.07, {
+                scale: new Vec3(1, 1, 1)
+            }, { easing: 'elasticInOut' })
             .call(() => {
                 this.isVisualMovementActive = false;
                 this.visualMovementTween = null;
+
+                if(isFalling && isValid(this.node, true)) {
+                    this.node.emit('tile_landed');
+                }
             })
             .start();
     }
-
 
     destroyTile(delay: number) {
          if ((globalThis as any).gamepush?.__artPreview === true) {

@@ -91,6 +91,7 @@ export class Field extends Component {
 	private bonusIndex = 0;
 
     private activeDiscoballSequences: Set<Node> = new Set();
+    private activeCoinCollects: Set<object> = new Set();
     private shouldActivateBonusPoolAfterDiscoball: boolean = false;
     private discoballPendingBlockingInaction: boolean = false;
 
@@ -278,6 +279,58 @@ export class Field extends Component {
 			}
 		});
 	}
+
+    private pendingCoinSpawn: {
+        isRespawn: boolean;
+        isBlockingInactionEffect: boolean;
+    } | null = null;
+
+    private deferCoinSpawn(
+        isRespawn: boolean,
+        isBlockingInactionEffect: boolean
+    ): boolean {
+        if(this.activeCoinCollects.size === 0) return false;
+
+        this.pendingCoinSpawn = {
+            isRespawn: isRespawn || (this.pendingCoinSpawn?.isRespawn ?? false),
+            isBlockingInactionEffect: isBlockingInactionEffect ||
+                (this.pendingCoinSpawn?.isBlockingInactionEffect ?? false)
+        };
+
+        this.isClickAvailable = false;
+
+        console.log('[COIN RESPAWN] Waiting for collect', {
+            activeCollects: this.activeCoinCollects.size
+        });
+
+        return true;
+    }
+
+    private resumeCoinSpawn(): void {
+        if(
+            this.winSkipFinalized ||
+            this.activeCoinCollects.size > 0 ||
+            this.activeDiscoballSequences.size > 0 ||
+            this.isSpawnScheduled ||
+            !this.pendingCoinSpawn
+        ) {
+            return;
+        }
+
+        const pending = this.pendingCoinSpawn;
+
+        this.spawnNewTiles(
+            pending.isRespawn,
+            pending.isBlockingInactionEffect
+        );
+    }
+
+    private clearCoinCollectState(): void {
+        this.unschedule(this.resumeCoinSpawn);
+
+        this.activeCoinCollects.clear();
+        this.pendingCoinSpawn = null;
+    }
 
     private getTileCollectSkin(
         tileType: string
@@ -644,6 +697,7 @@ export class Field extends Component {
         this.isSpawnScheduled = false;
 
         this.activeDiscoballSequences.clear();
+        this.clearCoinCollectState();
         this.shouldActivateBonusPoolAfterDiscoball = false;
         this.discoballPendingBlockingInaction = false;
 
@@ -1203,6 +1257,31 @@ export class Field extends Component {
 		tileNode.on('goal_inc', (goalType) => {
 			this.node.emit('goal_inc', goalType);
 		});
+        tileNode.on('coin_collect_visual', (sourceNode: Node) => {
+            const token = {};
+
+            const onCollectStarted = (): void => {
+                if(this.winSkipFinalized) return;
+
+                this.activeCoinCollects.add(token);
+            };
+
+            const onCollectFinished = (): void => {
+                if(!this.activeCoinCollects.delete(token)) return;
+
+                if(this.activeCoinCollects.size === 0 && this.pendingCoinSpawn) {
+                    this.unschedule(this.resumeCoinSpawn);
+                    this.scheduleOnce(this.resumeCoinSpawn, 0);
+                }
+            };
+
+            this.node.emit(
+                'coin_collect_visual',
+                sourceNode,
+                onCollectStarted,
+                onCollectFinished
+            );
+        });
 		tileNode.on('clear', () => {
 			this.clearExtra();
 		});
@@ -2592,24 +2671,57 @@ export class Field extends Component {
             return;
         }
 
-		try {
-			this.checkStatusesForDestroy();
-			this.checkSpecTilesForDestroy();
-			this.checkSpecTilesPreActionEffect();
-			this.fallTiles();
-		} catch (error) {
-			console.log('Spawn Err: ' + error);
+        if(this.deferCoinSpawn(isRespawn, isBlockingInactionEffect)) {
+            return;
+        }
 
-			this.scheduleRespawn(0.2, isBlockingInactionEffect);
-			return;
-		}
+        if(this.pendingCoinSpawn) {
+            isRespawn = isRespawn || this.pendingCoinSpawn.isRespawn;
 
-		if (this.checkSpecTilesForDestroy()) {
-			this.scheduleRespawn(0.2, isBlockingInactionEffect);
-			return;
-		}
+            isBlockingInactionEffect =
+                isBlockingInactionEffect ||
+                this.pendingCoinSpawn.isBlockingInactionEffect;
 
-		this.node.emit('refresh', this.tileArray, this.statusArray);
+            this.pendingCoinSpawn = null;
+
+            this.unschedule(this.resumeCoinSpawn);
+        }
+
+        try {
+            this.checkStatusesForDestroy();
+            this.checkSpecTilesForDestroy();
+
+            if(this.deferCoinSpawn(isRespawn, isBlockingInactionEffect)) {
+                return;
+            }
+
+            this.checkSpecTilesPreActionEffect();
+
+            if(this.deferCoinSpawn(isRespawn, isBlockingInactionEffect)) {
+                return;
+            }
+
+            this.fallTiles();
+
+        } catch(error) {
+            console.log('Spawn Err: ' + error);
+
+            this.scheduleRespawn(0.2, isBlockingInactionEffect);
+            return;
+        }
+
+        const isSpecDestroyed = this.checkSpecTilesForDestroy();
+
+        if(this.deferCoinSpawn(isRespawn, isBlockingInactionEffect)) {
+            return;
+        }
+
+        if(isSpecDestroyed) {
+            this.scheduleRespawn(0.2, isBlockingInactionEffect);
+            return;
+        }
+
+        this.node.emit('refresh', this.tileArray, this.statusArray);
 
 		for (let col = 0; col < this.numCols; col++) {
 			let shouldSpawnNewTile = true;
@@ -3951,6 +4063,7 @@ export class Field extends Component {
         this.bonusIndex = 0;
 
         this.activeDiscoballSequences.clear();
+        this.clearCoinCollectState();
         this.shouldActivateBonusPoolAfterDiscoball = false;
         this.discoballPendingBlockingInaction = false;
 

@@ -1,4 +1,4 @@
-import { _decorator, assetManager, Component, Label, Node, Sprite, SpriteFrame, UITransform, Vec2, Vec3 } from 'cc';
+import { _decorator, assetManager, Component, isValid, Label, Node, sp, Sprite, SpriteFrame, UITransform, Vec2, Vec3 } from 'cc';
 import { GoalData } from '../../data/GameData';
 const { ccclass, property } = _decorator;
 
@@ -14,14 +14,23 @@ export class UILevelGoal extends Component {
     @property(Node)
     isComplete: Node = null;
 
+    @property(sp.Skeleton)
+    coinHitSpine: sp.Skeleton = null;
+
     private goalId: string = '';
     private loadedIconId: string = '';
     private loadingIconId: string = '';
     private iconRequestId: number = 0;
 
+    private coinAnimationVersion: number = 0;
+
     refresh(goal: GoalData): void {
         const goalId = goal.id;
         const iconId = goalId.toLowerCase();
+
+        if(this.goalId !== goalId) {
+            this.resetCoinHit();
+        }
 
         if(iconId === 'common') {
             if(this.goalId !== goalId) {
@@ -127,6 +136,92 @@ export class UILevelGoal extends Component {
 
     getGoalId(): string {
         return this.goalId;
+    }
+
+    public playCoinSpawn(): void {
+        this.playCoinAnimation('spawm', 1);
+    }
+
+    public playCoinHit(): void {
+        this.playCoinAnimation('hit', 2.667);
+    }
+
+    private playCoinAnimation(animation: string, timeScale: number): void {
+        const spine = this.coinHitSpine;
+
+        if(
+            this.goalId.toLowerCase() !== 'coin' ||
+            !this.node.activeInHierarchy ||
+            !isValid(spine, true) ||
+            !spine.skeletonData
+        ) {
+            return;
+        }
+
+        const version = ++this.coinAnimationVersion;
+
+        spine.node.active = true;
+        spine.enabled = true;
+        spine.timeScale = timeScale;
+
+        const animationData = spine.findAnimation(animation);
+
+        console.log('[COIN UI] Animation check', {
+            animation,
+            found: !!animationData,
+            spineActive: spine.node.activeInHierarchy
+        });
+
+        if(!animationData) {
+            console.warn('[COIN UI] Animation missing:', animation);
+
+            this.resetCoinHit();
+            return;
+        }
+
+        spine.clearTracks();
+        spine.setToSetupPose();
+
+        const entry = spine.setAnimation(0, animation, false);
+
+        if(!entry) {
+            this.resetCoinHit();
+            return;
+        }
+
+        if(this.icon) {
+            this.icon.enabled = false;
+        }
+
+        spine.updateAnimation(0);
+
+        spine.setTrackCompleteListener(entry, () => {
+            if(
+                !isValid(this, true) ||
+                version !== this.coinAnimationVersion
+            ) {
+                return;
+            }
+
+            this.resetCoinHit();
+        });
+    }
+
+    private resetCoinHit(): void {
+        this.coinAnimationVersion++;
+
+        if(isValid(this.coinHitSpine, true)) {
+            this.coinHitSpine.clearTracks();
+            this.coinHitSpine.node.active = false;
+        }
+
+        if(isValid(this.icon, true)) {
+            this.icon.enabled = true;
+        }
+    }
+
+    protected onDisable(): void {
+        this.resetCoinHit();
     }
 
     protected onDestroy(): void {

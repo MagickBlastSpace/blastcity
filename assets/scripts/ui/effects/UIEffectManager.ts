@@ -1,4 +1,4 @@
-import { _decorator, Component, instantiate, Mat4, Node, Prefab, sp, tween, UITransform, Vec2, Vec3 } from 'cc';
+import { _decorator, Component, instantiate, isValid, Mat4, Node, Prefab, sp, tween, UITransform, Vec2, Vec3 } from 'cc';
 import { SpecialPrefabData } from '../../data/GameData';
 import { ResolutionManager } from '../../utils/ResolutionManager';
 import { UILevelGoal } from '../level/UILevelGoal';
@@ -43,6 +43,7 @@ export class UIEffectManager extends Component {
         this.field.on('goal_effect_positioned', this.createSpecGoalEffectPositioned, this);
         this.field.on('shell_pearl_fly', this.createShellPearlEffect, this);
         this.field.on('magic_hat_carrot_fly', this.createMagicHatCarrotEffect, this);
+        this.field.on('coin_collect_visual', this.createBoardCoinEffect, this);
     }
 
     protected onDestroy(): void {
@@ -53,6 +54,7 @@ export class UIEffectManager extends Component {
         this.field.off('goal_effect_positioned', this.createSpecGoalEffectPositioned, this);
         this.field.off('shell_pearl_fly', this.createShellPearlEffect, this);
         this.field.off('magic_hat_carrot_fly', this.createMagicHatCarrotEffect, this);
+        this.field.off('coin_collect_visual', this.createBoardCoinEffect, this);
     }
 
     private createShellPearlEffect(sourceNode: Node): void {
@@ -497,6 +499,246 @@ export class UIEffectManager extends Component {
         } catch(error) {
             console.error('[MAGIC HAT FLY] Error:', error);
             finish();
+        }
+    }
+
+    private createBoardCoinEffect(sourceNode: Node, onCollectStarted?: () => void, onCollectFinished?: () => void): void {
+        if(
+            !isValid(sourceNode, true) ||
+            !isValid(this.effectsLayer, true) ||
+            !isValid(this.field, true)
+        ) {
+            return;
+        }
+
+        const token = {};
+
+        let coinNode: Node | null = null;
+        let isFinished = false;
+        let isFlying = false;
+
+        let isCollectReleased = false;
+
+        const releaseCollect = (): void => {
+            if(isCollectReleased) return;
+
+            isCollectReleased = true;
+
+            onCollectFinished?.();
+        };
+
+        const finish = (arrived: boolean = false): void => {
+            if(isFinished) return;
+
+            isFinished = true;
+
+            releaseCollect();
+
+            if(isValid(coinNode, true)) {
+                coinNode.destroy();
+            }
+
+            if(isValid(this.field, true)) {
+                if(arrived) {
+                    this.field.emit('board_coin_arrived');
+                }
+
+                this.field.emit('goal_flight_finished', token);
+            }
+        };
+
+        this.field.emit('goal_flight_started', token);
+
+        try {
+            const startWorld = sourceNode.worldPosition.clone();
+            const startScale = sourceNode.worldScale.clone();
+            const startRotation = sourceNode.worldRotation.clone();
+
+            coinNode = instantiate(sourceNode);
+            coinNode.name = 'BoardFlyingCoin';
+
+            this.effectsLayer.addChild(coinNode);
+
+            coinNode.active = true;
+
+            coinNode.setWorldPosition(startWorld);
+            coinNode.setWorldScale(startScale);
+            coinNode.setWorldRotation(startRotation);
+
+            coinNode.setSiblingIndex(
+                this.effectsLayer.children.length - 1
+            );
+
+            coinNode.once(Node.EventType.NODE_DESTROYED, () => {
+                finish(false);
+            });
+
+            const skeleton = coinNode.getComponent(sp.Skeleton);
+
+            if(!skeleton?.skeletonData) {
+                finish(false);
+                return;
+            }
+
+            skeleton.enabled = true;
+            skeleton.timeScale = 1;
+
+            skeleton.clearTracks();
+            skeleton.setToSetupPose();
+
+            const startFlight = (): void => {
+                if(isFinished || isFlying) return;
+
+                if(!isValid(coinNode, true) || !isValid(skeleton, true)) {
+                    finish(false);
+                    return;
+                }
+
+                isFlying = true;
+
+                releaseCollect();
+
+                const goals = ResolutionManager.instance.isPortraitOrientation()
+                    ? this.goalsPositions_Portrait
+                    : this.goalsPositions;
+
+                const targetGoal = goals.find(goal =>
+                    goal?.node?.isValid &&
+                    goal.getGoalId() === 'coin'
+                );
+
+                if(!targetGoal) {
+                    console.warn('[BOARD COIN] Goal not found');
+
+                    finish(false);
+                    return;
+                }
+
+                const goalWorld = targetGoal.icon?.node?.isValid
+                    ? targetGoal.icon.node.worldPosition.clone()
+                    : targetGoal.node.worldPosition.clone();
+
+                const targetLocal = Vec3.transformMat4(
+                    new Vec3(),
+                    goalWorld,
+                    Mat4.invert(
+                        new Mat4(),
+                        this.effectsLayer.worldMatrix
+                    )
+                );
+
+                skeleton.clearTracks();
+                skeleton.setToSetupPose();
+
+                if(skeleton.findAnimation('fly')) {
+                    const flyEntry = skeleton.setAnimation(0, 'fly', true);
+
+                    if(flyEntry) {
+                        flyEntry.timeScale = 2.2;
+                    }
+                } else {
+                    skeleton.setAnimation(0, 'touch', false);
+
+                    const entry = skeleton.getCurrent(0);
+
+                    if(entry) {
+                        entry.trackTime = 0;
+                        entry.timeScale = 0;
+                    }
+
+                    skeleton.updateAnimation(0);
+                }
+
+                const startPosition = coinNode.position.clone();
+                const originalScale = coinNode.scale.clone();
+
+                const arcHeight = 100;
+                const flightTime = 0.6;
+
+                tween(coinNode)
+                    .to(flightTime, {
+                        position: targetLocal,
+                        scale: new Vec3(
+                            originalScale.x * 0.4,
+                            originalScale.y * 0.4,
+                            originalScale.z
+                        )
+                    }, {
+                        easing: 'quadInOut',
+
+                        onUpdate: (target, ratio) => {
+                            if(!isValid(coinNode, true)) return;
+
+                            const t = ratio ?? 0;
+
+                            const x = startPosition.x +
+                                (targetLocal.x - startPosition.x) * t;
+
+                            const y = startPosition.y +
+                                (targetLocal.y - startPosition.y) * t +
+                                Math.sin(Math.PI * t) * arcHeight;
+
+                            coinNode.setPosition(x, y, startPosition.z);
+                        }
+                    })
+                    .call(() => {
+                        try {
+                            if(isValid(targetGoal, true)) {
+                                targetGoal.playCoinHit();
+                            }
+                        } finally {
+                            finish(true);
+                        }
+                    })
+                    .start();
+            };
+
+            if(!skeleton.findAnimation('collect')) {
+                startFlight();
+                return;
+            }
+
+            const collectEntry = skeleton.setAnimation(
+                0,
+                'collect',
+                false
+            );
+
+            if(!collectEntry) {
+                startFlight();
+                return;
+            }
+
+            collectEntry.timeScale = 3;
+
+            skeleton.setTrackCompleteListener(collectEntry, () => {
+                try {
+                    startFlight();
+                } catch(error) {
+                    console.error('[BOARD COIN] Flight start error:', error);
+
+                    finish(false);
+                }
+            });
+
+            skeleton.setTrackInterruptListener(collectEntry, () => {
+                if(!isFlying) {
+                    finish(false);
+                }
+            });
+
+            skeleton.setTrackEndListener(collectEntry, () => {
+                if(!isFlying) {
+                    finish(false);
+                }
+            });
+
+            onCollectStarted?.();
+
+        } catch(error) {
+            console.error('[BOARD COIN] Collect effect error:', error);
+
+            finish(false);
         }
     }
 }

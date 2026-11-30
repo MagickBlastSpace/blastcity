@@ -669,9 +669,16 @@ export class UILevel extends UIFrameBase {
     }
 
     private onWinConversionStarted(): void {
+        const shouldPlayCoinSpawn = !this.rewardGoal;
+
         this.setRewardingMode();
         this.isWinRewardActive = true;
-        this.setPrizeCaptionVisible(true)
+        this.setPrizeCaptionVisible(true);
+
+        if(shouldPlayCoinSpawn && this.rewardGoal) {
+            this.goalItems[0]?.playCoinSpawn();
+            this.goalItems_Duplicate[0]?.playCoinSpawn();
+        }
 
         const moves = this.levelComp.getMoves();
 
@@ -700,6 +707,9 @@ export class UILevel extends UIFrameBase {
                 this.rewardGoal.count += goldPerRocket;
 
                 this.refreshGoals([this.rewardGoal]);
+
+                this.goalItems[0]?.playCoinHit();
+                this.goalItems_Duplicate[0]?.playCoinHit();
             }
 
             console.log('[WIN REWARD] Coin arrived', {
