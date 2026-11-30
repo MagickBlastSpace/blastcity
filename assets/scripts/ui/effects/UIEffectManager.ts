@@ -43,6 +43,7 @@ export class UIEffectManager extends Component {
         this.field.on('goal_effect_positioned', this.createSpecGoalEffectPositioned, this);
         this.field.on('shell_pearl_fly', this.createShellPearlEffect, this);
         this.field.on('magic_hat_carrot_fly', this.createMagicHatCarrotEffect, this);
+        this.field.on('egg_dragon_visual', this.createEggDragonEffect, this);
         this.field.on('coin_collect_visual', this.createBoardCoinEffect, this);
     }
 
@@ -54,6 +55,7 @@ export class UIEffectManager extends Component {
         this.field.off('goal_effect_positioned', this.createSpecGoalEffectPositioned, this);
         this.field.off('shell_pearl_fly', this.createShellPearlEffect, this);
         this.field.off('magic_hat_carrot_fly', this.createMagicHatCarrotEffect, this);
+        this.field.off('egg_dragon_visual', this.createEggDragonEffect, this);
         this.field.off('coin_collect_visual', this.createBoardCoinEffect, this);
     }
 
@@ -739,6 +741,229 @@ export class UIEffectManager extends Component {
             console.error('[BOARD COIN] Collect effect error:', error);
 
             finish(false);
+        }
+    }
+
+    private createEggDragonEffect(sourceNode: Node, skin: string): void {
+        if(
+            !isValid(sourceNode, true) ||
+            !isValid(this.effectsLayer, true) ||
+            !isValid(this.field, true)
+        ) {
+            return;
+        }
+
+        const token = {};
+
+        let dragonNode: Node | null = null;
+        let isFinished = false;
+        let isFlying = false;
+
+        const finish = (): void => {
+            if(isFinished) return;
+
+            isFinished = true;
+
+            if(isValid(dragonNode, true)) {
+                dragonNode.destroy();
+            }
+
+            if(isValid(this.field, true)) {
+                this.field.emit('goal_flight_finished', token);
+            }
+        };
+
+        this.field.emit('goal_flight_started', token, 'easteregg');
+
+        try {
+            const startWorld = sourceNode.worldPosition.clone();
+            const startScale = sourceNode.worldScale.clone();
+            const startRotation = sourceNode.worldRotation.clone();
+
+            dragonNode = instantiate(sourceNode);
+            dragonNode.name = 'FlyingDragon';
+
+            this.effectsLayer.addChild(dragonNode);
+
+            dragonNode.active = true;
+            dragonNode.setWorldPosition(startWorld);
+            dragonNode.setWorldScale(startScale);
+            dragonNode.setWorldRotation(startRotation);
+
+            dragonNode.setSiblingIndex(
+                this.effectsLayer.children.length - 1
+            );
+
+            dragonNode.once(Node.EventType.NODE_DESTROYED, finish);
+
+            const skeleton = dragonNode.getComponent(sp.Skeleton);
+
+            if(!skeleton?.skeletonData) {
+                finish();
+                return;
+            }
+
+            skeleton.enabled = true;
+            skeleton.timeScale = 1;
+
+            skeleton.clearTracks();
+            skeleton.setSkin(skin);
+            skeleton.setToSetupPose();
+
+            const startFlight = (): void => {
+                if(isFinished || isFlying) return;
+
+                if(!isValid(dragonNode, true) || !isValid(skeleton, true)) {
+                    finish();
+                    return;
+                }
+
+                isFlying = true;
+
+                const goals = ResolutionManager.instance.isPortraitOrientation()
+                    ? this.goalsPositions_Portrait
+                    : this.goalsPositions;
+
+                const targetGoal = goals.find(goal =>
+                    goal?.node?.isValid &&
+                    goal.getGoalId() === 'easteregg'
+                );
+
+                if(!targetGoal) {
+                    finish();
+                    return;
+                }
+
+                const targetWorld = targetGoal.icon?.node?.isValid
+                    ? targetGoal.icon.node.worldPosition.clone()
+                    : targetGoal.node.worldPosition.clone();
+
+                const dragonBone = skeleton.findBone('dragon_v');
+
+                const dragonWorld = dragonBone
+                    ? Vec3.transformMat4(
+                        new Vec3(),
+                        new Vec3(dragonBone.worldX, dragonBone.worldY, 0),
+                        dragonNode.worldMatrix
+                    )
+                    : dragonNode.worldPosition.clone();
+
+                skeleton.clearTracks();
+                skeleton.setSkin(skin);
+                skeleton.setToSetupPose();
+
+                const flyEntry = skeleton.setAnimation(0, 'fly', true);
+
+                if(!flyEntry) {
+                    finish();
+                    return;
+                }
+
+                const direction = targetWorld.x < dragonWorld.x ? -1 : 1;
+                const currentScale = dragonNode.scale.clone();
+
+                dragonNode.setScale(
+                    Math.abs(currentScale.x) * direction,
+                    currentScale.y,
+                    currentScale.z
+                );
+
+                skeleton.updateAnimation(0);
+
+                const flyBone = skeleton.findBone('dragon_v');
+
+                const flyWorld = flyBone
+                    ? Vec3.transformMat4(
+                        new Vec3(),
+                        new Vec3(flyBone.worldX, flyBone.worldY, 0),
+                        dragonNode.worldMatrix
+                    )
+                    : dragonNode.worldPosition.clone();
+
+                const correctedWorldPosition = dragonNode.worldPosition.clone()
+                    .add(dragonWorld)
+                    .subtract(flyWorld);
+
+                dragonNode.setWorldPosition(correctedWorldPosition);
+
+                const targetLocal = Vec3.transformMat4(
+                    new Vec3(),
+                    targetWorld,
+                    Mat4.invert(new Mat4(), this.effectsLayer.worldMatrix)
+                );
+
+                const startPosition = dragonNode.position.clone();
+                const originalScale = dragonNode.scale.clone();
+
+                const flightTime = 0.8;
+                const arcHeight = 100;
+
+                tween(dragonNode)
+                    .to(flightTime, {
+                        position: targetLocal,
+                        scale: new Vec3(
+                            originalScale.x * 0.4,
+                            originalScale.y * 0.4,
+                            originalScale.z
+                        )
+                    }, {
+                        easing: 'quadInOut',
+
+                        onUpdate: (target, ratio) => {
+                            if(!isValid(dragonNode, true)) return;
+
+                            const t = ratio ?? 0;
+
+                            const x = startPosition.x +
+                                (targetLocal.x - startPosition.x) * t;
+
+                            const y = startPosition.y +
+                                (targetLocal.y - startPosition.y) * t +
+                                Math.sin(Math.PI * t) * arcHeight;
+
+                            dragonNode.setPosition(x, y, startPosition.z);
+                        }
+                    })
+                    .call(finish)
+                    .start();
+            };
+
+            if(!skeleton.findAnimation('activate')) {
+                startFlight();
+                return;
+            }
+
+            const activateEntry = skeleton.setAnimation(0, 'activate', false);
+
+            if(!activateEntry) {
+                startFlight();
+                return;
+            }
+
+            activateEntry.timeScale = 2;
+
+            skeleton.setTrackCompleteListener(activateEntry, () => {
+                try {
+                    startFlight();
+                } catch(error) {
+                    console.error('[EGG DRAGON] Flight error:', error);
+
+                    finish();
+                }
+            });
+
+            skeleton.setTrackInterruptListener(activateEntry, () => {
+                if(!isFlying) finish();
+            });
+
+            skeleton.setTrackEndListener(activateEntry, () => {
+                if(!isFlying) finish();
+            });
+
+        } catch(error) {
+            console.error('[EGG DRAGON] Animation error:', error);
+
+            finish();
         }
     }
 }

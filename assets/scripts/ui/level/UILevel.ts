@@ -152,6 +152,8 @@ export class UILevel extends UIFrameBase {
     private isWinPopupShown: boolean = false;
     private pendingGoalFlights: Set<object> = new Set<object>();
 
+    private pendingEggFlights: Set<object> = new Set<object>();
+
     start(): void {
         this.level.on('init', this.init, this);
         this.level.on('refresh', this.refreshAll, this);
@@ -200,6 +202,7 @@ export class UILevel extends UIFrameBase {
         this.isWinPopupPending = false;
         this.isWinPopupShown = false;
         this.pendingGoalFlights.clear();
+        this.pendingEggFlights.clear();
 
         this.unschedule(this.tryShowLevelCompletePopup);
 
@@ -262,6 +265,15 @@ export class UILevel extends UIFrameBase {
 
                         displayedGoal = visualGoal;
                     }
+                }
+
+                if(actualGoal.id === 'easteregg' && this.pendingEggFlights.size > 0) {
+                    const visualGoal = new GoalData();
+
+                    visualGoal.id = actualGoal.id;
+                    visualGoal.count = actualGoal.count + this.pendingEggFlights.size;
+
+                    displayedGoal = visualGoal;
                 }
 
                 this.goalItems[i].refresh(displayedGoal);
@@ -833,12 +845,28 @@ export class UILevel extends UIFrameBase {
         AudioController.instance.playWin();
     }
 
-    private onGoalFlightStarted(token: object): void {
+    private onGoalFlightStarted(token: object, goalType?: string): void {
         this.pendingGoalFlights.add(token);
+
+        if(goalType === 'easteregg') {
+            const goal = this.levelComp.getGoals().find(
+                item => item.id === 'easteregg'
+            );
+
+            if(goal && goal.count > 0) {
+                this.pendingEggFlights.add(token);
+            }
+        }
     }
 
     private onGoalFlightFinished(token: object): void {
         if(!this.pendingGoalFlights.delete(token)) return;
+
+        if(this.pendingEggFlights.delete(token)) {
+            if(!this.isRewarding) {
+                this.refreshGoals(this.levelComp.getGoals());
+            }
+        }
 
         this.scheduleWinPopupCheck();
     }

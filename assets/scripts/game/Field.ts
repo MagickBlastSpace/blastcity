@@ -1141,8 +1141,16 @@ export class Field extends Component {
 			this.findAndDestroyMatches(tile, true);
 		});
 		tileNode.on('change', (row, col, tileId) => {
-			this.spawnSpecialTile(row, col, tileId);
-		});
+            const spawnedTile = this.spawnSpecialTile(row, col, tileId);
+
+            if(
+                tileType === 'easteregg' &&
+                tileId.startsWith('easteregg_') &&
+                isValid(spawnedTile, true)
+            ) {
+                spawnedTile.emit('egg_color_changed');
+            }
+        });
 		tileNode.on('change_bonus', (row, col, bonusId, isBonusPool) => {
 			if (this.checkPositionForBonus(row, col)) {
 				this.spawnBonusTile(row, col, bonusId, isBonusPool);
@@ -1170,6 +1178,10 @@ export class Field extends Component {
         tileNode.on('magic_hat_carrot_fly', (sourceNode: Node) => {
             this.node.emit('magic_hat_carrot_started');
             this.node.emit('magic_hat_carrot_fly', sourceNode);
+        });
+
+        tileNode.on('egg_dragon_visual', (sourceNode: Node, skin: string) => {
+            this.node.emit('egg_dragon_visual', sourceNode, skin);
         });
 
         tileNode.on('respawn', (timeToRespawn: number) => {

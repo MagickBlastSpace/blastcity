@@ -1,14 +1,7 @@
-import { _decorator, Component, Node } from 'cc';
-import { StickerGreen } from '../lvl_41/StickerGreen';
-const { ccclass, property } = _decorator;
+import { _decorator } from 'cc';
+import { EasterEgg } from './EasterEgg';
+
+const { ccclass } = _decorator;
 
 @ccclass('EasterEgg_Green')
-export class EasterEgg_Green extends StickerGreen {
-    startDestroyConsequences() {
-        this.playAnimation("egg4", false, 1);
-
-        this.node.emit("goal", "easteregg");
-    }
-}
-
-
+export class EasterEgg_Green extends EasterEgg {}

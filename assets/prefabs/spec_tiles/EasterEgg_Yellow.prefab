@@ -82,7 +82,7 @@
         "__id__": 3
       }
     ],
-    "_active": false,
+    "_active": true,
     "_components": [
       {
         "__id__": 9
@@ -109,8 +109,8 @@
     },
     "_lscale": {
       "__type__": "cc.Vec3",
-      "x": 1,
-      "y": 1,
+      "x": 0.75,
+      "y": 0.7,
       "z": 1
     },
     "_mobility": 0,
@@ -250,8 +250,8 @@
     },
     "_contentSize": {
       "__type__": "cc.Size",
-      "width": 374,
-      "height": 444
+      "width": 248,
+      "height": 248
     },
     "_anchorPoint": {
       "__type__": "cc.Vec2",
@@ -287,11 +287,11 @@
       "a": 255
     },
     "_skeletonData": {
-      "__uuid__": "bd4cd154-21d0-4993-8ca9-0c10d3e0e665",
+      "__uuid__": "24e8017d-edb7-46bc-92d1-e494ebfd06ad",
       "__expectedType__": "sp.SkeletonData"
     },
-    "defaultSkin": "default",
-    "defaultAnimation": "destroy",
+    "defaultSkin": "yellow",
+    "defaultAnimation": "tauch",
     "_premultipliedAlpha": true,
     "_timeScale": 1,
     "_preCacheMode": 0,
@@ -358,7 +358,7 @@
     "node": {
       "__id__": 1
     },
-    "_enabled": true,
+    "_enabled": false,
     "__prefab": {
       "__id__": 17
     },
@@ -407,6 +407,9 @@
     "__prefab": {
       "__id__": 19
     },
+    "eggSpine": {
+      "__id__": 11
+    },
     "_id": ""
   },
   {
@@ -433,9 +436,7 @@
     "particlesParent": null,
     "particleIcons": [],
     "content": null,
-    "spine": {
-      "__id__": 11
-    },
+    "spine": null,
     "destroyTime": 0.05,
     "source": {
       "__id__": 6

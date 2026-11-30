@@ -64,28 +64,28 @@ export class UITile extends Component {
     public keepSpineVisible: boolean = false;
     public useSpineDestroyOnly: boolean = false;
 
-    private fallTime: number = 0.35;
-    private fallSpeed: number = 3300;
+    protected fallTime: number = 0.35;
+    protected fallSpeed: number = 3300;
 
-    private isBlocked: boolean = false;
+    protected isBlocked: boolean = false;
 
-    private currentX: number = -1;
-    private currentY: number = -1;
+    protected currentX: number = -1;
+    protected currentY: number = -1;
 
-    private destroyLayout: Node = null;
-    private animationsLayout: Node = null;
+    protected destroyLayout: Node = null;
+    protected animationsLayout: Node = null;
 
-    private isSpineDestroyScheduled: boolean = false;
+    protected isSpineDestroyScheduled: boolean = false;
 
-    private originalContentPos: Vec2;
-    private shakeTween: any = null;
+    protected originalContentPos: Vec2;
+    protected shakeTween: any = null;
 
-    private targetLayout: Node = null;
+    protected targetLayout: Node = null;
 
-    private visualMovementTween: Tween<Node> | null = null;
-    private isVisualMovementActive: boolean = false;
+    protected visualMovementTween: Tween<Node> | null = null;
+    protected isVisualMovementActive: boolean = false;
 
-    private detachedLoopingSpine: Node | null = null;
+    protected detachedLoopingSpine: Node | null = null;
 
     private stopVisualTweens(): void {
         this.visualMovementTween?.stop();
