@@ -19,11 +19,9 @@ export const LEGACY_LEVEL_IDS: Readonly<Record<string, string>> = {
     Big_Pinata: 'big_hive',
     big_pinata: 'big_hive',
     Big_Hive: 'big_hive',
-
     Pinata: 'hive',
     pinata: 'hive',
     Hive: 'hive',
-
 
     Balloon: 'CrystalBall',
     balloon: 'crystal_ball',
@@ -38,6 +36,13 @@ export const LEGACY_LEVEL_IDS: Readonly<Record<string, string>> = {
     Balloon_Purple: 'CrystalBall_Purple',
     balloon_purple: 'crystal_ball_purple',
 
+    Duck: 'gargoyle',
+    duck: 'gargoyle',
+    BigDuck: 'big_gargoyle',
+    Big_Duck: 'big_gargoyle',
+    big_duck: 'big_gargoyle',
+    Big_Gargoyle: 'big_gargoyle',
+    Gargoyle: 'gargoyle',
 };
 
 

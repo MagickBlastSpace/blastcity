@@ -195,12 +195,12 @@ export class HintFinder extends Component {
                             color = typeSplit[1];
                         }
 
-                        if(tileType === "duck" || tileType === "ufo") {
+                        if(tileType === "duck" || tileType === "gargoyle" || tileType === "ufo") {
                             if(this.findBottomMatch(tiles, statuses, tileComp)) {
                                 return true;
                             }
                         }
-                        else if(tileType === "big_duck") {
+                        else if(tileType === "big_duck" || tileType === "big_gargoyle") {
                             if(this.findBottomMatch(tiles, statuses, tileComp)) {
                                 return true;
                             }

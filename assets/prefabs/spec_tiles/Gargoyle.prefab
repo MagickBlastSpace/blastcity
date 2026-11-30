@@ -1,7 +1,7 @@
 [
   {
     "__type__": "cc.Prefab",
-    "_name": "Duck",
+    "_name": "Gargoyle",
     "_objFlags": 0,
     "__editorExtras__": {},
     "_native": "",
@@ -13,7 +13,7 @@
   },
   {
     "__type__": "cc.Node",
-    "_name": "Duck",
+    "_name": "Gargoyle",
     "_objFlags": 0,
     "__editorExtras__": {},
     "_parent": null,
@@ -78,7 +78,7 @@
       "__id__": 1
     },
     "_children": [],
-    "_active": true,
+    "_active": false,
     "_components": [
       {
         "__id__": 3
@@ -218,7 +218,7 @@
         "__id__": 9
       }
     ],
-    "_active": false,
+    "_active": true,
     "_components": [
       {
         "__id__": 15
@@ -245,8 +245,8 @@
     },
     "_lscale": {
       "__type__": "cc.Vec3",
-      "x": 1,
-      "y": 1,
+      "x": 0.67,
+      "y": 0.67,
       "z": 1
     },
     "_mobility": 0,
@@ -423,11 +423,11 @@
       "a": 255
     },
     "_skeletonData": {
-      "__uuid__": "b9e68d2e-3091-41f2-972d-1731a167a42b",
+      "__uuid__": "173c75ef-072b-4239-846f-c737bd1b8558",
       "__expectedType__": "sp.SkeletonData"
     },
     "defaultSkin": "default",
-    "defaultAnimation": "destroy",
+    "defaultAnimation": "touch",
     "_premultipliedAlpha": true,
     "_timeScale": 1,
     "_preCacheMode": 0,
@@ -487,7 +487,7 @@
     "fileId": "5eqqaoMa9KWqF3kOsQPPyS"
   },
   {
-    "__type__": "f55a376nGBDYa0X5QiWwQfK",
+    "__type__": "34f71Uz285ONpWZUMEVV7tZ",
     "_name": "",
     "_objFlags": 0,
     "__editorExtras__": {},
@@ -498,24 +498,6 @@
     "__prefab": {
       "__id__": 23
     },
-    "_id": ""
-  },
-  {
-    "__type__": "cc.CompPrefabInfo",
-    "fileId": "8bIJm2CWNBp5TLMkTyUxcT"
-  },
-  {
-    "__type__": "34f71Uz285ONpWZUMEVV7tZ",
-    "_name": "",
-    "_objFlags": 0,
-    "__editorExtras__": {},
-    "node": {
-      "__id__": 1
-    },
-    "_enabled": true,
-    "__prefab": {
-      "__id__": 25
-    },
     "particles_1": null,
     "particles_2": null,
     "particles_3": null,
@@ -524,7 +506,7 @@
     "particlesParent": null,
     "particleIcons": [],
     "content": {
-      "__id__": 2
+      "__id__": 8
     },
     "spine": {
       "__id__": 17
@@ -540,11 +522,33 @@
         "__expectedType__": "cc.AudioClip"
       }
     ],
+    "disableSound": false,
     "_id": ""
   },
   {
     "__type__": "cc.CompPrefabInfo",
     "fileId": "65uJi89gtKs6lgcqVRfjFS"
+  },
+  {
+    "__type__": "cd9f9djH4pDF5dP1h48rvYW",
+    "_name": "",
+    "_objFlags": 0,
+    "__editorExtras__": {},
+    "node": {
+      "__id__": 1
+    },
+    "_enabled": true,
+    "__prefab": {
+      "__id__": 25
+    },
+    "gargoyleSpine": {
+      "__id__": 17
+    },
+    "_id": ""
+  },
+  {
+    "__type__": "cc.CompPrefabInfo",
+    "fileId": "c8KMYSPRlLqbTgquWjHlC2"
   },
   {
     "__type__": "cc.PrefabInfo",
