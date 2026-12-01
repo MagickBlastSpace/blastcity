@@ -156,6 +156,7 @@ export class LevelData {
 	startPool: string[] = [];
 
 	spawnPools: string[][] = [];
+    refillPools: string[][] = [];
 
 	@property([GoalData])
 	goals: GoalData[] = [];
@@ -252,6 +253,32 @@ export class LevelData {
 				);
 			});
 		}
+
+        if (Array.isArray(jsonData.refillPools)) {
+            const isValidRefillPools = jsonData.refillPools.every(
+                (pool: any) =>
+                    Array.isArray(pool) &&
+                    pool.every(
+                        (id: any) =>
+                            typeof id === 'string' &&
+                            id.trim().length > 0
+                    )
+            );
+
+            if (isValidRefillPools) {
+                levelData.refillPools = jsonData.refillPools.map(
+                    (pool: string[]) =>
+                        pool.map((id: string) =>
+                            id.trim().toLowerCase()
+                        )
+                );
+            } else {
+                console.error(
+                    '[REFILL POOL] Invalid level data',
+                    levelData.id
+                );
+            }
+        }
 
 		if (jsonData.goals) {
 			levelData.goals = jsonData.goals.map((goal: any) => {
@@ -376,6 +403,9 @@ export class LevelData {
 			spawnPools: this.spawnPools.map((pool) =>
 				pool.map((color) => color.toLowerCase()),
 			),
+            refillPools: this.refillPools.map((pool) =>
+                pool.map((id) => id.toLowerCase())
+            ),
 			goals: this.goals.map((goal) => ({
 				id: goal.id,
 				count: goal.count,

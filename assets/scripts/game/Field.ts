@@ -29,6 +29,7 @@ import { TileCollectSkin } from '../ui/effects/TileCollectFx';
 import { TileCollectFxManager } from '../ui/effects/TileCollectFxManager';
 import { AssetsLoader } from '../utils/AssetsLoader';
 import { AudioController } from '../utils/AudioController';
+import { LevelSpawnController } from './LevelSpawnController';
 import { TileBase } from './TileBase';
 import { Bomb } from './bonus_tiles/Bomb';
 import { BonusTileBase } from './bonus_tiles/BonusTileBase';
@@ -98,6 +99,7 @@ export class Field extends Component {
 	private availableColors: string[] = [];
 	private startPool: string[] = [];
 	private spawnPools: string[][] = [];
+    private readonly levelSpawnController = new LevelSpawnController();
 
 	private fallTime: number = 0.02; //0.3
 	private swapTime: number = 0.15;
@@ -488,11 +490,53 @@ export class Field extends Component {
 
 		this.clearBoard();
 
-		for (let row = 0; row < this.numRows; row++) {
-			for (let col = 0; col < this.numCols; col++) {
-				this.spawnCommonTile(row, col, 'start');
-			}
-		}
+        // TEMP Start: REFILL POOL TEST
+        console.log('[REFILL POOL] Level check', {
+            levelId: level.id,
+            idType: typeof level.id,
+            refillPools: level.refillPools
+        });
+
+        if(
+            String(level.id) === '16' &&
+            !level.refillPools?.length
+        ) {
+            level.refillPools = Array.from(
+                { length: this.numCols },
+                () => []
+            );
+
+            level.refillPools[4] = [
+                'red',
+                'blue',
+                'green',
+                'yellow',
+                'red',
+                'blue',
+                'green',
+                'yellow'
+            ];
+
+            console.log('[REFILL POOL] Test reserve created');
+        }
+        // TEMP END: REFILL POOL TEST
+
+        this.levelSpawnController.init(
+            level.refillPools ?? []
+        );
+
+        if(this.levelSpawnController.hasAnyReserve()) {
+            console.log('[REFILL POOL] Initialized', {
+                levelId: level.id,
+                pools: this.levelSpawnController.getSnapshot()
+            });
+        }
+
+        for (let row = 0; row < this.numRows; row++) {
+            for (let col = 0; col < this.numCols; col++) {
+                this.spawnCommonTile(row, col, 'start');
+            }
+        }
 
 		if (level.emptyTiles) {
 			for (let i = 0; i < level.emptyTiles.length; i++) {
@@ -756,9 +800,87 @@ export class Field extends Component {
 		}
 	}
 
+    private spawnRefillTile(
+        row: number,
+        col: number
+    ): void {
+
+        if(this.isLevelComplete) {
+            this.spawnCommonTile(row, col, 'random');
+            return;
+        }
+
+        const reservedId =
+            this.levelSpawnController.peekNext(col);
+
+        if(reservedId === null) {
+            this.spawnCommonTile(row, col, 'random');
+            return;
+        }
+
+        if(!this.availableColors.includes(reservedId)) {
+
+            console.warn('[REFILL POOL] Unsupported tile', {
+                row,
+                col,
+                reservedId
+            });
+
+            this.spawnCommonTile(row, col, 'random');
+
+            return;
+        }
+
+        const previousTile = this.tileArray[row][col];
+
+        this.spawnCommonTile(row, col, reservedId);
+
+        const spawnedTile = this.tileArray[row][col];
+
+        const tileComponent =
+            spawnedTile?.getComponent(TileBase);
+
+        if(
+            spawnedTile &&
+            spawnedTile !== previousTile &&
+            isValid(spawnedTile, true) &&
+            tileComponent?.getTileType() === reservedId
+        ) {
+
+            const consumed =
+                this.levelSpawnController.consumeNext(
+                    col,
+                    reservedId
+                );
+
+            console.log('[REFILL POOL] Spawn', {
+                row,
+                col,
+                tileId: reservedId,
+                consumed,
+                remaining:
+                    this.levelSpawnController.getRemainingCount(col)
+            });
+
+            return;
+        }
+
+        console.error('[REFILL POOL] Spawn failed', {
+            row,
+            col,
+            reservedId
+        });
+
+        if(
+            !spawnedTile ||
+            spawnedTile === previousTile ||
+            !isValid(spawnedTile, true)
+        ) {
+            this.spawnCommonTile(row, col, 'random');
+        }
+    }
 
     spawnCommonTile(row: number, col: number, tType: string): Node {
-
         let tileType = tType;
 
         if(tType === 'start' || tType === 'random') {
@@ -2735,37 +2857,69 @@ export class Field extends Component {
 
         this.node.emit('refresh', this.tileArray, this.statusArray);
 
-		for (let col = 0; col < this.numCols; col++) {
-			let shouldSpawnNewTile = true;
+        for(let col = 0; col < this.numCols; col++) {
 
-			for (let row = this.numRows - 1; row >= 0; row--) {
-				const tile = this.tileArray[row][col];
-				if (tile !== null) {
-					const tileComponent = tile.getComponent(TileBase);
+            let shouldSpawnNewTile = true;
 
-					if (tileComponent.getTileType() === '') {
-						this.spawnCommonTile(row, col, 'random');
-						break;
-					}
+            const useRefillPool =
+                !this.isLevelComplete &&
+                this.levelSpawnController.hasReserve(col);
 
-					if (
-						!tileComponent.isTileShifts() ||
-						tileComponent.getRow() !== row ||
-						!this.isFallMovementAvailable(
-							tileComponent.getRow(),
-							tileComponent.getCol(),
-						) ||
-						this.bonusPool.includes(tile)
-					) {
-						shouldSpawnNewTile = false;
-						break;
-					}
-				}
-				if (tile === null && shouldSpawnNewTile) {
-					this.spawnCommonTile(row, col, 'random');
-				}
-			}
-		}
+            const refillRows: number[] = [];
+
+            for(let row = this.numRows - 1; row >= 0; row--) {
+
+                const tile = this.tileArray[row][col];
+
+                if(tile !== null) {
+
+                    const tileComponent =
+                        tile.getComponent(TileBase);
+
+                    if(tileComponent.getTileType() === '') {
+
+                        if(useRefillPool) {
+                            refillRows.push(row);
+                        } else {
+                            this.spawnCommonTile(row, col, 'random');
+                        }
+
+                        break;
+                    }
+
+                    if(
+                        !tileComponent.isTileShifts() ||
+                        tileComponent.getRow() !== row ||
+                        !this.isFallMovementAvailable(
+                            tileComponent.getRow(),
+                            tileComponent.getCol()
+                        ) ||
+                        this.bonusPool.includes(tile)
+                    ) {
+                        shouldSpawnNewTile = false;
+                        break;
+                    }
+                }
+
+                if(tile === null && shouldSpawnNewTile) {
+
+                    if(useRefillPool) {
+                        refillRows.push(row);
+                    } else {
+                        this.spawnCommonTile(row, col, 'random');
+                    }
+                }
+            }
+
+            if(useRefillPool) {
+
+                refillRows.sort((a, b) => a - b);
+
+                for(const row of refillRows) {
+                    this.spawnRefillTile(row, col);
+                }
+            }
+        }
 
 		this.tryToSpawnStartBonuses();
 		this.tryToSpawnButlerBonuses();
@@ -2782,9 +2936,9 @@ export class Field extends Component {
 							const tileComponent = tile.getComponent(TileBase);
 
 							if (tileComponent.getTileType() === '') {
-								this.spawnCommonTile(row, col, 'random');
-								break;
-							}
+                                this.spawnRefillTile(row, col);
+                                break;
+                            }
 						} catch (error) {
 							console.log('Error in Schedule: ' + error);
 
@@ -4155,6 +4309,10 @@ export class Field extends Component {
 	getSpawnPools(): string[][] {
 		return this.spawnPools;
 	}
+
+    getRemainingRefillPools(): string[][] {
+        return this.levelSpawnController.getSnapshot();
+    }
 
 	getRocketPreset(): string {
 		return this.rocketPreset;
