@@ -142,6 +142,10 @@ export class SpriteColorData {
 export class LevelData {
 	@property
 	id = '';
+    @property
+    width: number = 9;
+    @property
+    height: number = 9;
 	@property([Vec2])
 	emptyTiles: Vec2[] = [];
 	@property([SpecialTileData])
@@ -187,6 +191,26 @@ export class LevelData {
 		const jsonData = JSON.parse(jsonString);
 		const levelData = new LevelData();
 		levelData.id = (jsonData.id || '').toLowerCase();
+
+        const width = jsonData.width ?? 9;
+        const height = jsonData.height ?? 9;
+
+        if(
+            !Number.isInteger(width) ||
+            !Number.isInteger(height) ||
+            width < 1 ||
+            width > 9 ||
+            height < 1 ||
+            height > 11
+        ) {
+            throw new Error(
+                `[BOARD SIZE] Invalid dimensions: ` +
+                `${width}x${height}, level: ${levelData.id}`
+            );
+        }
+
+        levelData.width = width;
+        levelData.height = height;
 
 		if (jsonData.emptyTiles) {
 			levelData.emptyTiles = jsonData.emptyTiles.map((coord: any) => {
@@ -384,6 +408,8 @@ export class LevelData {
 	toJSON(): string {
 		const json = {
 			id: this.id,
+            width: this.width,
+            height: this.height,
 			emptyTiles: this.emptyTiles.map((coord) => ({ x: coord.x, y: coord.y })),
 			specialTiles: this.specialTiles.map((tile) => ({
 				id: tile.id,
@@ -820,12 +846,88 @@ export class GameData extends Component {
 					const levelDataArray: LevelData[] = [];
 
 					// Iterate over each LevelData object in the JSON data
-					for (const levelJson of jsonData.levels) {
+					// for (const levelJson of jsonData.levels) {
+                    //     const levelData = GameData.parseLevelData(
+					// 		JSON.stringify(levelJson),
+                    //     );
+					// 	levelDataArray.push(levelData);
+					// }
+
+
+                    for (const levelJson of jsonData.levels) {
+
+                        let rawLevel = levelJson;
+
+                        // TEMP START: TEST LEVEL GEOMETRY
+
+                        if (levelDataArray.length === 104) {
+
+                            const testWidth = 7;
+                            const testHeight = 7;
+
+                            rawLevel = {
+                                ...levelJson,
+
+                                width: testWidth,
+                                height: testHeight,
+
+                                emptyTiles: [],
+                                specialTiles: [],
+                                statuses: [],
+                                tutorialTiles: [],
+                                destroyedOnStart: [],
+                                specsState: [],
+                                statusesState: [],
+
+                                startPool: [
+                                    'red',
+                                    'blue',
+                                    'green',
+                                    'yellow'
+                                ],
+
+                                spawnPools: Array.from(
+                                    { length: testWidth },
+                                    () => [
+                                        'red',
+                                        'blue',
+                                        'green',
+                                        'yellow'
+                                    ]
+                                ),
+
+                                refillPools: Array.from(
+                                    { length: testWidth },
+                                    () => []
+                                ),
+
+                                goals: [
+                                    {
+                                        id: 'red',
+                                        count: 30
+                                    }
+                                ],
+
+                                movesCount: 30,
+                                rocketPreset: 'random',
+                                dynamiteGoals: [],
+                                cosmorocketGoals: [],
+                                difficulty: 'common',
+                                tutorial: ''
+                            };
+
+                            console.log('[TEST LEVEL JSON]', rawLevel);
+                        }
+
+                        // TEMP END: TEST LEVEL GEOMETRY
+
                         const levelData = GameData.parseLevelData(
-							JSON.stringify(levelJson),
+                            JSON.stringify(rawLevel),
                         );
-						levelDataArray.push(levelData);
-					}
+
+                        levelDataArray.push(levelData);
+                    }
+
 
 					console.log(
 						`[STARTUP +${performance.now().toFixed(0)}ms] Levels parsed: ${

@@ -1,7 +1,10 @@
 import { _decorator, Component, Node } from 'cc';
+import { UITile } from '../../ui/UITile';
 import { AdsTimer } from '../../utils/AdsTimer';
 import { Field } from '../Field';
 import { Level } from '../Level';
+import { TileBase } from '../TileBase';
+import { StatusBase } from '../statuses/StatusBase';
 const { ccclass, property } = _decorator;
 
 @ccclass('HintFinder')
@@ -38,8 +41,8 @@ export class HintFinder extends Component {
         this.field.on("game_state", (tiles, statuses) => this.updateTilesArray(tiles, statuses));
         this.field.on("complete", (goldEarned) => this.stopTimer());
 
-        this.fieldComp = this.field.getComponent("Field");
-        this.levelComp = this.level.getComponent("Level");
+        this.fieldComp = this.field.getComponent(Field);
+        this.levelComp = this.level.getComponent(Level);
 
         this.availableColors = ["blue", "red", "green", "yellow", "purple"];
         this.priorityList = ["pump", "otter", "frog", "magic_hat"];
@@ -133,16 +136,22 @@ export class HintFinder extends Component {
     }
 
     stopAllHints(tiles: Node[][]) {
-        if(!tiles || tiles === undefined) {
+        if(!tiles?.length) {
             return;
         }
 
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
-                let tile = tiles[row][col];
-                if(tile !== null) {
-                    let tileComp = tile.getComponent("UITile");
+        for(let row = tiles.length - 1; row >= 0; row--) {
+            for(let col = 0; col < tiles[row].length; col++) {
 
+                const tile = tiles[row][col];
+
+                if(!tile?.isValid) {
+                    continue;
+                }
+
+                const tileComp = tile.getComponent(UITile);
+
+                if(tileComp) {
                     tileComp.stopShake();
                 }
             }
@@ -154,7 +163,7 @@ export class HintFinder extends Component {
         for(let i = 0; i < match.length; i++) {
             let tile = match[i];
             if(tile !== null) {
-                let tileComp = tile.getComponent("UITile");
+                let tileComp = tile.getComponent(UITile);
                 tileComp.startShake();
             }
         }
@@ -177,12 +186,12 @@ export class HintFinder extends Component {
 
 
     checkSpecTiles(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isSpecialTile()) {
                         let tileType = tileComp.getTileType();
@@ -243,7 +252,7 @@ export class HintFinder extends Component {
 
         for(let i = 0; i < clickCandidates.length; i++) {
             if(clickCandidates[i] !== null) {
-                let candTileComp = clickCandidates[i].getComponent("TileBase");
+                let candTileComp = clickCandidates[i].getComponent(TileBase);
                 if(candTileComp.isCommonTile()) {
                     let candRow = candTileComp.getRow();
                     let candCol = candTileComp.getCol();
@@ -277,7 +286,7 @@ export class HintFinder extends Component {
 
         for(let i = 0; i < clickCandidates.length; i++) {
             if(clickCandidates[i] !== null) {
-                let candTileComp = clickCandidates[i].getComponent("TileBase");
+                let candTileComp = clickCandidates[i].getComponent(TileBase);
                 if(candTileComp.isCommonTile() && candTileComp.getTileType() === color) {
                     let candRow = candTileComp.getRow();
                     let candCol = candTileComp.getCol();
@@ -310,7 +319,7 @@ export class HintFinder extends Component {
         for(let i = row; i >= 0; i--) {
             let tile = tiles[i][col];
             if(tile !== null) {
-                let candTileComp = tile.getComponent("TileBase");
+                let candTileComp = tile.getComponent(TileBase);
                 if(candTileComp.isCommonTile()) {
                     let candRow = candTileComp.getRow();
                     let candCol = candTileComp.getCol();
@@ -337,7 +346,7 @@ export class HintFinder extends Component {
         for(let i = row; i >= 0; i--) {
             let tile = tiles[i][col + 1];
             if(tile !== null) {
-                let candTileComp = tile.getComponent("TileBase");
+                let candTileComp = tile.getComponent(TileBase);
                 if(candTileComp.isCommonTile()) {
                     let candRow = candTileComp.getRow();
                     let candCol = candTileComp.getCol();
@@ -361,12 +370,12 @@ export class HintFinder extends Component {
     checkCommonTiles(tiles: Node[][], statuses: Node[][]): boolean {
         let maximalCommonMatch = 1;
 
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isCommonTile()) {
                         let candRow = tileComp.getRow();
@@ -396,12 +405,12 @@ export class HintFinder extends Component {
 
 
     checkAbsolutePrioritySpecTiles(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isSpecialTile()) {
                         let tileType = tileComp.getTileType();
@@ -442,12 +451,12 @@ export class HintFinder extends Component {
 
 
     checkPrioritySpecTiles(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isSpecialTile()) {
                         let tileType = tileComp.getTileType();
@@ -476,12 +485,12 @@ export class HintFinder extends Component {
     checkGoalCommonTiles(tiles: Node[][], statuses: Node[][]): boolean {
         let maximalCommonMatch = 1;
 
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isCommonTile()) {
                         let candRow = tileComp.getRow();
@@ -514,14 +523,14 @@ export class HintFinder extends Component {
 
 
     checkStatuses(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 let status = statuses[row][col];
                 if(status !== null && tile !== null) {
-                    let statusComp = status.getComponent("StatusBase");
-                    let tileComp = tile.getComponent("TileBase");
+                    let statusComp = status.getComponent(StatusBase);
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isCommonTile()) {
                         if(this.fieldComp.isInteractionAvailable(row, col)) {
@@ -554,12 +563,12 @@ export class HintFinder extends Component {
 
 
     checkSpecTiles_Circle_1(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isSpecialTile()) {
                         if(this.findCircleMatch_1(tiles, statuses, tileComp)) {
@@ -579,7 +588,7 @@ export class HintFinder extends Component {
 
         for(let i = 0; i < clickCandidates.length; i++) {
             if(clickCandidates[i] !== null) {
-                let candTileComp = clickCandidates[i].getComponent("TileBase");
+                let candTileComp = clickCandidates[i].getComponent(TileBase);
                 if(candTileComp.isCommonTile()) {
                     let candRow = candTileComp.getRow();
                     let candCol = candTileComp.getCol();
@@ -601,12 +610,12 @@ export class HintFinder extends Component {
 
 
     checkSpecTiles_Circle_2(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isSpecialTile()) {
                         if(this.findCircleMatch_2(tiles, statuses, tileComp)) {
@@ -626,7 +635,7 @@ export class HintFinder extends Component {
 
         for(let i = 0; i < clickCandidates.length; i++) {
             if(clickCandidates[i] !== null) {
-                let candTileComp = clickCandidates[i].getComponent("TileBase");
+                let candTileComp = clickCandidates[i].getComponent(TileBase);
                 if(candTileComp.isCommonTile()) {
                     let candRow = candTileComp.getRow();
                     let candCol = candTileComp.getCol();

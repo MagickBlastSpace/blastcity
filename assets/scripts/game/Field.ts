@@ -389,6 +389,40 @@ export class Field extends Component {
         return fallbackColors[index];
     }
 
+    private applyBoardDimensions(level: LevelData): void {
+        console.log(
+            '[BOARD SIZE] RECEIVED',
+            JSON.stringify({
+                id: level.id,
+                width: level.width,
+                height: level.height
+            })
+        );
+
+        this.numCols = level.width ?? 9;
+        this.numRows = level.height ?? 9;
+
+        this.tileArray = Array.from(
+            { length: this.numRows },
+            () => Array<Node>(this.numCols).fill(null)
+        );
+
+        this.statusArray = Array.from(
+            { length: this.numRows },
+            () => Array<Node>(this.numCols).fill(null)
+        );
+
+        console.log('[BOARD SIZE] Initialized', {
+            levelId: level.id,
+            width: this.numCols,
+            height: this.numRows,
+            tilesRows: this.tileArray.length,
+            tilesCols: this.tileArray[0]?.length,
+            statusesRows: this.statusArray.length,
+            statusesCols: this.statusArray[0]?.length
+        });
+    }
+
 	spawnInitialBoard(level: LevelData) {
 		if (level === null || level === undefined) {
 			return;
@@ -410,6 +444,9 @@ export class Field extends Component {
 		this.setSuperDiscoballMode(UserData.instance.getIsSuperDiscoballActive());
 
 		this.isLevelComplete = false;
+        this.clearBoard();
+
+        this.applyBoardDimensions(level);
 
 		if (level.startPool !== null && level.startPool !== undefined) {
 			this.startPool = this.removeOrangeFromPool(level.startPool);
@@ -487,8 +524,6 @@ export class Field extends Component {
 		if (this.cosmorocketGoals.length < 5) {
 			this.setDefaultCosmorocketGoals();
 		}
-
-		this.clearBoard();
 
         this.levelSpawnController.init(
             level.refillPools ?? []

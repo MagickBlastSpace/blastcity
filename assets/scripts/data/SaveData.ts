@@ -255,6 +255,9 @@ export class SaveData extends Component {
 		let levelComp = this.level.getComponent(Level);
 		let movesShopComp = this.movesShop.getComponent(MovesShop);
 
+        levelState.width = fieldComp.getNumCols();
+        levelState.height = fieldComp.getNumRows();
+
 		levelState.emptyTiles = this.getEmptyTilesData(fieldComp.getTilesArray());
 		levelState.specialTiles = this.getTilesData(fieldComp.getTilesArray());
 		levelState.statuses = this.getStatusData(fieldComp.getStatusArray());

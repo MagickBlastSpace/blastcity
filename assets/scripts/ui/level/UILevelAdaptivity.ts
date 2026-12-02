@@ -10,6 +10,7 @@ import {
     Widget
 } from 'cc';
 
+import { Centraitor } from '../../utils/Centraitor';
 import { UIAdaptivityBase } from '../UIAdaptivityBase';
 import { UILevel } from './UILevel';
 
@@ -163,9 +164,24 @@ export class UILevelAdaptivity extends UIAdaptivityBase {
         const y = ((0.140 * w) - (0.93 * x)) / 2;
 
         const fieldSize = 6 * x;
-        const fieldScale = fieldSize / this.basicFieldSize;
 
-        this.field.setScale(new Vec3(fieldScale, fieldScale, 1));
+        const maxFieldWidth = Math.min( fieldSize, w * 0.68 );
+
+        const maxFieldHeight = fieldSize * 1.12;
+
+        const maxFieldScale = maxFieldWidth / this.basicFieldSize;
+
+        const centraitor = this.field.getComponent(Centraitor);
+
+        if(centraitor) {
+            centraitor.setAvailableArea(
+                0,
+                0,
+                maxFieldWidth,
+                maxFieldHeight,
+                maxFieldScale
+            );
+        }
 
         const sidePanelSize = 0.140 * w;
 
@@ -534,21 +550,19 @@ export class UILevelAdaptivity extends UIAdaptivityBase {
         const maxWidth = availableWidth - horizontalMargin * 2;
         const maxHeight = availableHeight - verticalMargin * 2;
 
-        const scale = Math.min(
-            maxWidth / this.basicFieldSize,
-            maxHeight / this.basicFieldSize
-        );
-
-        this.field.setScale(scale, scale, 1);
-
         const centerX = (left.x + right.x) / 2;
         const centerY = (top.y + bottom.y) / 2;
 
-        this.field.setPosition(
-            centerX,
-            centerY,
-            this.field.position.z
-        );
+        const centraitor = this.field.getComponent(Centraitor);
+
+        if(centraitor) {
+            centraitor.setAvailableArea(
+                centerX,
+                centerY,
+                maxWidth,
+                maxHeight
+            );
+        }
 
         if(this.field.getComponent(Widget)?.enabled) {
             console.warn('[PORTRAIT FIELD] Active Widget may override field position');
