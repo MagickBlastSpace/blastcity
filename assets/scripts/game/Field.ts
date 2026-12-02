@@ -490,37 +490,6 @@ export class Field extends Component {
 
 		this.clearBoard();
 
-        // TEMP Start: REFILL POOL TEST
-        console.log('[REFILL POOL] Level check', {
-            levelId: level.id,
-            idType: typeof level.id,
-            refillPools: level.refillPools
-        });
-
-        if(
-            String(level.id) === '16' &&
-            !level.refillPools?.length
-        ) {
-            level.refillPools = Array.from(
-                { length: this.numCols },
-                () => []
-            );
-
-            level.refillPools[4] = [
-                'red',
-                'blue',
-                'green',
-                'yellow',
-                'red',
-                'blue',
-                'green',
-                'yellow'
-            ];
-
-            console.log('[REFILL POOL] Test reserve created');
-        }
-        // TEMP END: REFILL POOL TEST
-
         this.levelSpawnController.init(
             level.refillPools ?? []
         );
@@ -818,8 +787,30 @@ export class Field extends Component {
             return;
         }
 
-        if(!this.availableColors.includes(reservedId)) {
+        const isCommonTile =
+            this.availableColors.includes(reservedId);
 
+        const isBonusTile = [
+            'bomb',
+            'rocket_horizontal',
+            'rocket_vertical',
+            'discoball'
+        ].includes(reservedId);
+
+        const isSupportedSpecialTile = [
+            'crystalball',
+            'crystalball_blue',
+            'crystalball_red',
+            'crystalball_green',
+            'crystalball_yellow',
+            'crystalball_purple'
+        ].includes(reservedId);
+
+        if(
+            !isCommonTile &&
+            !isBonusTile &&
+            !isSupportedSpecialTile
+        ) {
             console.warn('[REFILL POOL] Unsupported tile', {
                 row,
                 col,
@@ -831,6 +822,28 @@ export class Field extends Component {
             return;
         }
 
+        if(isSupportedSpecialTile) {
+
+            const prefabData = this.specialPrefabs.find(
+                item => item.id === reservedId
+            );
+
+            if(
+                !prefabData?.prefab ||
+                !isValid(prefabData.prefab, true)
+            ) {
+                console.error('[REFILL POOL] Missing prefab', {
+                    row,
+                    col,
+                    reservedId
+                });
+
+                this.spawnCommonTile(row, col, 'random');
+
+                return;
+            }
+        }
+
         const previousTile = this.tileArray[row][col];
 
         this.spawnCommonTile(row, col, reservedId);
@@ -840,11 +853,19 @@ export class Field extends Component {
         const tileComponent =
             spawnedTile?.getComponent(TileBase);
 
+        const actualTileId = tileComponent?.getTileType();
+
+        const isExpectedTile =
+            reservedId === 'discoball'
+                ? actualTileId === 'multi' ||
+                actualTileId === 'super'
+                : actualTileId === reservedId;
+
         if(
             spawnedTile &&
             spawnedTile !== previousTile &&
             isValid(spawnedTile, true) &&
-            tileComponent?.getTileType() === reservedId
+            isExpectedTile
         ) {
 
             const consumed =
