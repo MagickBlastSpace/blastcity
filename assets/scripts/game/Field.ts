@@ -668,13 +668,28 @@ export class Field extends Component {
 			}
 		}
 
-		this.spawnNewTiles(true, false);
+        const deferredSpecsState = (level.specsState ?? []).filter(state => {
 
-		if (level.specsState) {
-			this.scheduleOnce(() => {
-				this.restoreSpecTilesState(level.specsState);
-			}, this.fallTime);
-		}
+            const tile = this.tileArray[state.row]?.[state.col];
+
+            const tileComp = tile?.getComponent(SpecTileBase);
+
+            if (tileComp?.getTileType() !== 'box_triple') {
+                return true;
+            }
+
+            this.restoreSpecTilesState([state]);
+
+            return false;
+        });
+
+        this.spawnNewTiles(true, false);
+
+        if (deferredSpecsState.length > 0) {
+            this.scheduleOnce(() => {
+                this.restoreSpecTilesState(deferredSpecsState);
+            }, this.fallTime);
+        }
 
 		if (level.statusesState) {
 			this.scheduleOnce(() => {
