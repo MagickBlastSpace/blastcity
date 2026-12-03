@@ -10,6 +10,8 @@ import {
     Vec2,
 } from 'cc';
 import { NATIVE } from 'cc/env';
+import type { GenerationGroupsData } from '../game/LevelGroupResolver';
+import { parseGenerationGroups } from '../game/LevelGroupResolver';
 import { LevelIdTranslator } from './LevelIdTranslator';
 import { SaveData } from './SaveData';
 import { Statistics } from './Statistics';
@@ -161,6 +163,7 @@ export class LevelData {
 
 	spawnPools: string[][] = [];
     refillPools: string[][] = [];
+    generationGroups: GenerationGroupsData | null = null;
 
 	@property([GoalData])
 	goals: GoalData[] = [];
@@ -191,6 +194,8 @@ export class LevelData {
 		const jsonData = JSON.parse(jsonString);
 		const levelData = new LevelData();
 		levelData.id = (jsonData.id || '').toLowerCase();
+
+        levelData.generationGroups = parseGenerationGroups( jsonData.generationGroups);
 
         const width = jsonData.width ?? 9;
         const height = jsonData.height ?? 9;
@@ -432,6 +437,7 @@ export class LevelData {
             refillPools: this.refillPools.map((pool) =>
                 pool.map((id) => id.toLowerCase())
             ),
+            generationGroups: this.generationGroups,
 			goals: this.goals.map((goal) => ({
 				id: goal.id,
 				count: goal.count,
@@ -568,14 +574,12 @@ export class GameData extends Component {
             }
         }
 
-        // У нас есть 600 уровней, но в текущем релизе игроку доступны только 400
         this.maxProgress =
             Math.min(
                 stagesAmount,
                 this.mainCampaignMaxProgress
             );
 
-        // Как только основная кампания закончена, принудительно переключаемся на набор Royal League
         if(progress >= this.maxProgress) {
             newStage = maxStages + 1;
         }
@@ -846,87 +850,13 @@ export class GameData extends Component {
 					const levelDataArray: LevelData[] = [];
 
 					// Iterate over each LevelData object in the JSON data
-					// for (const levelJson of jsonData.levels) {
-                    //     const levelData = GameData.parseLevelData(
-					// 		JSON.stringify(levelJson),
-                    //     );
-					// 	levelDataArray.push(levelData);
-					// }
-
-
-                    for (const levelJson of jsonData.levels) {
-
-                        let rawLevel = levelJson;
-
-                        // TEMP START: TEST LEVEL GEOMETRY
-
-                        if (levelDataArray.length === 104) {
-
-                            const testWidth = 7;
-                            const testHeight = 7;
-
-                            rawLevel = {
-                                ...levelJson,
-
-                                width: testWidth,
-                                height: testHeight,
-
-                                emptyTiles: [],
-                                specialTiles: [],
-                                statuses: [],
-                                tutorialTiles: [],
-                                destroyedOnStart: [],
-                                specsState: [],
-                                statusesState: [],
-
-                                startPool: [
-                                    'red',
-                                    'blue',
-                                    'green',
-                                    'yellow'
-                                ],
-
-                                spawnPools: Array.from(
-                                    { length: testWidth },
-                                    () => [
-                                        'red',
-                                        'blue',
-                                        'green',
-                                        'yellow'
-                                    ]
-                                ),
-
-                                refillPools: Array.from(
-                                    { length: testWidth },
-                                    () => []
-                                ),
-
-                                goals: [
-                                    {
-                                        id: 'red',
-                                        count: 30
-                                    }
-                                ],
-
-                                movesCount: 30,
-                                rocketPreset: 'random',
-                                dynamiteGoals: [],
-                                cosmorocketGoals: [],
-                                difficulty: 'common',
-                                tutorial: ''
-                            };
-
-                            console.log('[TEST LEVEL JSON]', rawLevel);
-                        }
-
-                        // TEMP END: TEST LEVEL GEOMETRY
-
+					for (const levelJson of jsonData.levels) {
                         const levelData = GameData.parseLevelData(
-                            JSON.stringify(rawLevel),
+							JSON.stringify(levelJson),
                         );
+						levelDataArray.push(levelData);
+					}
 
-                        levelDataArray.push(levelData);
-                    }
 
 
 					console.log(

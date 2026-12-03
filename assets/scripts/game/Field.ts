@@ -29,6 +29,7 @@ import { TileCollectSkin } from '../ui/effects/TileCollectFx';
 import { TileCollectFxManager } from '../ui/effects/TileCollectFxManager';
 import { AssetsLoader } from '../utils/AssetsLoader';
 import { AudioController } from '../utils/AudioController';
+import { resolveLevelGroups } from './LevelGroupResolver';
 import { LevelSpawnController } from './LevelSpawnController';
 import { TileBase } from './TileBase';
 import { Bomb } from './bonus_tiles/Bomb';
@@ -429,6 +430,40 @@ export class Field extends Component {
 		}
 
         level = LevelIdTranslator.translateLevel(level);
+
+        const hasGroups = level.generationGroups != null;
+
+        if (hasGroups) {
+            console.log(
+                '[LEVEL GROUPS] Template',
+                JSON.stringify({
+                    id: level.id,
+                    groups: level.generationGroups,
+                    refillPools: level.refillPools
+                })
+            );
+        }
+
+        level = resolveLevelGroups(level);
+
+        if (hasGroups) {
+            console.log(
+                '[LEVEL GROUPS] Resolved',
+                JSON.stringify({
+                    id: level.id,
+                    refillPools: level.refillPools,
+                    fixedColors: level.specialTiles.filter(tile =>
+                        [
+                            'red',
+                            'blue',
+                            'green',
+                            'yellow',
+                            'purple'
+                        ].includes(tile.id)
+                    )
+                })
+            );
+        }
 
 		if (!this.isAssetsLoaded) {
 			this.savedLevelData = level;
