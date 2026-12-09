@@ -1,7 +1,9 @@
-import { _decorator, Component, EditBox, math, Node } from 'cc';
+import { _decorator, Component, EditBox, math, Node, sys } from 'cc';
 import { GameData } from '../data/GameData';
+import { UserData } from '../data/UserData';
 import { Field } from '../game/Field';
 import { Level } from '../game/Level';
+import { StatusBase } from '../game/statuses/StatusBase';
 import { TileBase } from '../game/TileBase';
 import { UIFrameBase } from '../ui/UIFrameBase';
 const { ccclass, property } = _decorator;
@@ -60,40 +62,343 @@ export class TestBot extends Component {
     private isLevelChangeScheduled: boolean = false;
     private isMoveScheduled: boolean = false;
 
+    private testReport: any = null;
+    private currentAttempt: any = null;
+
+    private lastProgressAt = 0;
+    private lastObservedMoves = 0;
+
+    private readonly attemptTimeoutMs = 120000;
+
+    private restoreTestConsole: (() => void) | null = null;
+
 
     start() {
         this.field.on("game_state", (tiles, statuses) => this.scheduleMakeMove(tiles, statuses));
         this.level.on("complete", (isWin, score) => this.scheduleLevelChange(score, isWin));
+        this.field.on("level_init", this.onTestLevelInit, this);
 
-        this.fieldComp = this.field.getComponent("Field");
-        this.levelComp = this.level.getComponent("Level");
+        this.fieldComp = this.field.getComponent(Field);
+        this.levelComp = this.level.getComponent(Level);
 
         this.availableColors = ["blue", "red", "green", "yellow", "purple", "orange"];
         this.priorityList = ["pump", "otter", "frog", "magic_hat"];
     }
 
+    private persistTestReport(): boolean {
+        if(!this.testReport) return false;
 
-    activateBot(startLevel: number, endLevel: number, iterations: number) {
-        this.isBotActive = true;
+        try {
+            const key =
+                'testBot.report.' + this.testReport.id;
 
-        this.currentLevelIndex = clamp(startLevel, 0, GameData.instance.levels.length - 1);
-        this.maxLevels = clamp(endLevel, startLevel, GameData.instance.levels.length - 1);
+            sys.localStorage.setItem(
+                key,
+                JSON.stringify(this.testReport)
+            );
+
+            sys.localStorage.setItem(
+                'testBot.latest.' + this.testReport.mode,
+                key
+            );
+
+            return true;
+
+        } catch(error) {
+            console.error(
+                '[TEST BOT] Report save failed',
+                error
+            );
+
+            return false;
+        }
+    }
+
+    private startAttempt() {
+        const data =
+            GameData.instance.levels[this.currentLevelIndex];
+
+        this.currentAttempt = {
+            level: this.currentLevelIndex + 1,
+            iteration: this.currentIteration,
+
+            difficulty: data.difficulty,
+            initialMoves: data.movesCount,
+
+            initialGoals: data.goals
+                .filter(goal => goal.count > 0)
+                .map(goal => ({
+                    id: goal.id,
+                    count: goal.count
+                })),
+
+            startedAt: Date.now(),
+            ready: false
+        };
+
+        this.lastProgressAt = Date.now();
+        this.lastObservedMoves = 0;
+    }
+
+    private onTestLevelInit() {
+        if(this.isBotActive && this.currentAttempt) {
+            this.currentAttempt.ready = true;
+            this.lastProgressAt = Date.now();
+        }
+    }
+
+    private finishAttempt(
+        status: 'win' | 'loss' | 'timeout' | 'stopped' | 'error',
+        score: number | null
+    ): boolean {
+
+        if(!this.currentAttempt || !this.testReport) {
+            return false;
+        }
+
+        const attempt = this.currentAttempt;
+
+        const metrics = attempt.ready
+            ? this.fieldComp.getTestMetrics()
+            : null;
+
+        const currentGoals = attempt.ready
+            ? this.levelComp.getGoals()
+            : [];
+
+        const result = {
+            ...attempt,
+
+            status,
+            isWin: status === 'win',
+            score,
+
+            movesUsed: metrics?.playerMoves ?? null,
+
+            movesRemaining:
+                metrics?.movesAfterLastAction ?? null,
+
+            remainingGoals: attempt.ready
+                ? attempt.initialGoals.map(goal => ({
+                    id: goal.id,
+                    count: currentGoals.find(
+                        g => g.id === goal.id
+                    )?.count ?? null
+                }))
+                : null,
+
+            botDecisions: this.movesCounter,
+
+            durationSeconds:
+                (Date.now() - attempt.startedAt) / 1000,
+
+            metrics
+        };
+
+        this.testReport.attempts.push(result);
+        this.currentAttempt = null;
+
+        if(metrics && (status === 'win' || status === 'loss')) {
+            this.pushOutput(
+                'level_' + attempt.level,
+                metrics.playerMoves,
+                score ?? 0
+            );
+        }
+
+        const saved = this.persistTestReport();
+
+        console.log('[TEST BOT] Result', {
+            level: result.level,
+            iteration: result.iteration,
+            status,
+            movesUsed: result.movesUsed,
+            movesRemaining: result.movesRemaining,
+            dynamicPicks: metrics?.dynamicPicks ?? 0,
+            saved
+        });
+
+        return saved;
+    }
+
+    private checkAttemptTimeout() {
+        if(
+            !this.isBotActive ||
+            !this.currentAttempt ||
+            this.isLevelChangeScheduled
+        ) {
+            return;
+        }
+
+        if(this.currentAttempt.ready) {
+
+            const metrics =
+                this.fieldComp.getTestMetrics();
+
+            if(metrics.playerMoves !== this.lastObservedMoves) {
+
+                this.lastObservedMoves = metrics.playerMoves;
+                this.lastProgressAt = Date.now();
+            }
+        }
+
+        if(
+            Date.now() - this.lastProgressAt <
+            this.attemptTimeoutMs
+        ) {
+            return;
+        }
+
+        console.error('[TEST BOT] Attempt timeout', {
+            level: this.currentLevelIndex + 1,
+            iteration: this.currentIteration
+        });
+
+        const saved = this.finishAttempt('timeout', null);
+
+        this.endTestRun(
+            saved ? 'timeout' : 'storage_error'
+        );
+    }
+
+    activateBot(
+        startLevel: number,
+        endLevel: number,
+        iterations: number
+    ) {
+        if(this.isBotActive) return;
+
+        if(!UserData.instance.isDevMode()) {
+            console.error('[TEST BOT] Dev Mode required');
+            return;
+        }
+
+        if(!GameData.instance.levels.length) return;
+
+        this.currentLevelIndex = clamp(
+            startLevel,
+            0,
+            GameData.instance.levels.length - 1
+        );
+
+        this.maxLevels = clamp(
+            endLevel,
+            this.currentLevelIndex + 1,
+            GameData.instance.levels.length
+        );
 
         this.maxIterations = clamp(iterations, 1, 100);
-        this.currentIteration = 0;
 
-        this.initOutput(startLevel, endLevel);
+        this.currentIteration = 0;
+        this.movesCounter = 0;
+
+        this.isMoveScheduled = false;
+        this.isLevelChangeScheduled = false;
+
+        this.currentAttempt = null;
+
+        const mode = this.fieldComp.getDynamicTestMode()
+            ? 'dynamic'
+            : 'static';
+
+        this.testReport = {
+            version: 1,
+            id: `${Date.now()}_${mode}`,
+            campaign: 'v1.1 Extended Dynamic Generation',
+            mode,
+
+            state: 'running',
+
+            firstLevel: this.currentLevelIndex + 1,
+            lastLevel: this.maxLevels,
+
+            iterations: this.maxIterations,
+            startedAt: new Date().toISOString(),
+
+            attempts: []
+        };
+
+        this.initOutput(
+            this.currentLevelIndex,
+            this.maxLevels
+        );
+
+        if(!this.persistTestReport()) return;
+
+        this.isBotActive = true;
+
+        this.setQuietTestConsole();
 
         this.setNextLevel(-100);
     }
 
     stopBot() {
-        this.isBotActive = false;
+        if(!this.isBotActive) return;
 
-        let outputString = this.generateOutput(this.outputData);
-        this.inputField.string = outputString;
+        const saved = this.currentAttempt ? this.finishAttempt('stopped', null) : true;
+
+        this.endTestRun( saved ? 'stopped' : 'storage_error' );
     }
 
+    private endTestRun(reason: string) {
+        this.unscheduleAllCallbacks();
+
+        this.isMoveScheduled = false;
+        this.isLevelChangeScheduled = false;
+        this.isBotActive = false;
+
+        this.restoreTestConsole?.();
+        this.restoreTestConsole = null;
+
+        if(!this.testReport) return;
+
+        this.testReport.state = reason;
+        this.testReport.finishedAt =
+            new Date().toISOString();
+
+        const attempts = this.testReport.attempts;
+
+        const wins = attempts.filter(
+            result => result.status === 'win'
+        ).length;
+
+        const losses = attempts.filter(
+            result => result.status === 'loss'
+        ).length;
+
+        const completed = wins + losses;
+
+        const winRate = completed > 0
+            ? wins / completed * 100
+            : 0;
+
+        this.testReport.summary = {
+            completed,
+            wins,
+            losses,
+            incomplete: attempts.length - completed,
+            winRate
+        };
+
+        const saved = this.persistTestReport();
+
+        const output = [
+            `Mode: ${this.testReport.mode}`,
+            `State: ${reason}`,
+            `Completed: ${completed}`,
+            `Wins: ${wins}`,
+            `Losses: ${losses}`,
+            `Win rate: ${winRate.toFixed(2)}%`,
+            `Report saved: ${saved}`,
+            `Report ID: ${this.testReport.id}`
+        ].join('\n');
+
+        if(this.inputField?.isValid) {
+            this.inputField.string = output;
+        }
+
+        console.log('[TEST BOT] Run finished', output);
+    }
 
     initOutput(startLevel: number, endLevel: number) {
         this.outputData = [];
@@ -172,47 +477,53 @@ export class TestBot extends Component {
         return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
     }
 
-
     setNextLevel(score: number) {
-        if(!this.isBotActive) {
-            return;
-        }
 
-        let level_number = this.currentLevelIndex + 1;
-        let level_id = "level_" + level_number.toString();
-
-        if(this.movesCounter > 0 && score > -100) {
-
-            this.pushOutput(level_id, this.movesCounter, score);
-        }
+        if(!this.isBotActive) return;
 
         if(this.currentIteration >= this.maxIterations) {
-            let outputString = this.generateSingleOutput(this.outputData, level_id);
-            console.log(outputString);
 
             this.currentLevelIndex++;
-
             this.currentIteration = 0;
         }
 
         if(this.currentLevelIndex >= this.maxLevels) {
-            this.stopBot();
 
+            this.endTestRun('finished');
             return;
         }
 
-        this.fieldComp.unloadAssets();
-        this.fieldComp.spawnInitialBoard(GameData.instance.levels[this.currentLevelIndex]);
-
         this.currentIteration++;
-
-        this.levelResult.hide();
-
         this.movesCounter = 0;
+
+        this.startAttempt();
+
+        this.schedule(this.checkAttemptTimeout, 5);
+
+        try {
+
+            this.fieldComp.unloadAssets();
+
+            this.fieldComp.spawnInitialBoard(
+                GameData.instance.levels[this.currentLevelIndex]
+            );
+
+            this.levelResult.hide();
+
+        } catch(error) {
+
+            console.error('[TEST BOT] Level start failed', error);
+
+            const saved = this.finishAttempt('error', null);
+
+            this.endTestRun(
+                saved ? 'error' : 'storage_error'
+            );
+        }
     }
 
-
     makeMove(tiles: Node[][], statuses: Node[][]) {
+
         if(!this.isBotActive) {
             return;
         }
@@ -221,84 +532,106 @@ export class TestBot extends Component {
 
         this.updateGoalsData();
 
-        if(this.checkHighPriorityComboBonus(tiles, statuses)) {
-            return;
-        }
+        if(this.checkHighPriorityComboBonus(
+            tiles, statuses
+        )) return;
 
-        if(this.checkComboBonus(tiles, statuses)) {
-            return;
-        }
+        if(this.checkComboBonus(
+            tiles, statuses
+        )) return;
 
-        if(this.checkAbsolutePrioritySpecTiles(tiles, statuses)) {
-            return;
-        }
+        if(this.checkBestCommonMatch(
+            tiles, statuses, 5
+        )) return;
 
-        if(this.checkBonusTiles(tiles, statuses)) {
-            return;
-        }
+        if(this.checkBonusTiles(
+            tiles, statuses
+        )) return;
 
-        if(this.checkPrioritySpecTiles(tiles, statuses)) {
-            return;
-        }
+        if(this.checkAbsolutePrioritySpecTiles(
+            tiles, statuses
+        )) return;
 
-        if(this.checkGoalCommonTiles(tiles, statuses)) {
-            return;
-        }
+        if(this.checkPrioritySpecTiles(
+            tiles, statuses
+        )) return;
 
-        if(this.checkSpecTiles(tiles, statuses)) {
-            return;
-        }
+        if(this.checkBestCommonMatch(
+            tiles, statuses, 2
+        )) return;
 
-        if(this.checkStatuses(tiles, statuses)) {
-            return;
-        }
+        if(this.checkSpecTiles(
+            tiles, statuses
+        )) return;
 
-        if(this.checkSpecTiles_Circle_1(tiles, statuses)) {
-            return;
-        }
+        if(this.checkStatuses(
+            tiles, statuses
+        )) return;
 
-        if(this.checkSpecTiles_Circle_2(tiles, statuses)) {
-            return;
-        }
+        if(this.checkSpecTiles_Circle_1(
+            tiles, statuses
+        )) return;
 
-        if(this.checkCommonTiles(tiles, statuses)) {
-            return;
-        }
+        if(this.checkSpecTiles_Circle_2(
+            tiles, statuses
+        )) return;
 
-        if(this.checkBonusTilesLowPriority(tiles, statuses)) {
-            return;
-        }
+        if(this.checkBonusTilesLowPriority(
+            tiles, statuses
+        )) return;
     }
 
-
     scheduleLevelChange(score: number, isWin: boolean) {
-        if(this.isLevelChangeScheduled) {
+        if(
+            !this.isBotActive ||
+            this.isLevelChangeScheduled ||
+            !this.currentAttempt
+        ) {
             return;
         }
 
-        if(!isWin) {
-            return;
-        }
+        this.unscheduleAllCallbacks();
 
+        this.isMoveScheduled = false;
         this.isLevelChangeScheduled = true;
+
+        const saved = this.finishAttempt(
+            isWin ? 'win' : 'loss',
+            score
+        );
+
+        if(!saved) {
+            this.endTestRun('storage_error');
+            return;
+        }
+
         this.scheduleOnce(() => {
+
             this.isLevelChangeScheduled = false;
+
             this.setNextLevel(score);
+
         }, 0.2);
     }
 
     scheduleMakeMove(tiles: Node[][], statuses: Node[][]) {
-        if (this.isMoveScheduled) {
-            this.unschedule(this.makeMove.bind(this, tiles, statuses));
+        if( !this.isBotActive || this.isMoveScheduled || this.isLevelChangeScheduled ) {
+            return;
         }
 
         this.isMoveScheduled = true;
+
         this.scheduleOnce(() => {
             this.isMoveScheduled = false;
+
+            if( !this.isBotActive ||  this.isLevelChangeScheduled ) {
+                return;
+            }
+
             this.makeMove(tiles, statuses);
+
         }, 0.03);
     }
-
 
     updateGoalsData() {
         this.goals = [];
@@ -314,12 +647,12 @@ export class TestBot extends Component {
 
 
     checkSpecTiles(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isSpecialTile()) {
                         let tileType = tileComp.getTileType();
@@ -332,12 +665,12 @@ export class TestBot extends Component {
                             color = typeSplit[1];
                         }
 
-                        if(tileType === "duck" || tileType === "ufo") {
+                        if( tileType === "duck" || tileType === "gargoyle" || tileType === "ufo") {
                             if(this.findBottomMatch(tiles, statuses, tileComp)) {
                                 return true;
                             }
                         }
-                        else if(tileType === "big_duck") {
+                        else if(tileType === "big_duck"  || tileType === "big_gargoyle") {
                             if(this.findBottomMatch(tiles, statuses, tileComp)) {
                                 return true;
                             }
@@ -381,7 +714,7 @@ export class TestBot extends Component {
 
         for(let i = 0; i < clickCandidates.length; i++) {
             if(clickCandidates[i] !== null) {
-                let candTileComp = clickCandidates[i].getComponent("TileBase");
+                let candTileComp = clickCandidates[i].getComponent(TileBase);
                 if(candTileComp.isCommonTile()) {
                     let candRow = candTileComp.getRow();
                     let candCol = candTileComp.getCol();
@@ -416,7 +749,7 @@ export class TestBot extends Component {
 
         for(let i = 0; i < clickCandidates.length; i++) {
             if(clickCandidates[i] !== null) {
-                let candTileComp = clickCandidates[i].getComponent("TileBase");
+                let candTileComp = clickCandidates[i].getComponent(TileBase);
                 if(candTileComp.isCommonTile() && candTileComp.getTileType() === color) {
                     let candRow = candTileComp.getRow();
                     let candCol = candTileComp.getCol();
@@ -449,7 +782,7 @@ export class TestBot extends Component {
         for(let i = row; i >= 0; i--) {
             let tile = tiles[i][col];
             if(tile !== null) {
-                let candTileComp = tile.getComponent("TileBase");
+                let candTileComp = tile.getComponent(TileBase);
                 if(candTileComp.isCommonTile()) {
                     let candRow = candTileComp.getRow();
                     let candCol = candTileComp.getCol();
@@ -476,7 +809,7 @@ export class TestBot extends Component {
         for(let i = row; i >= 0; i--) {
             let tile = tiles[i][col + 1];
             if(tile !== null) {
-                let candTileComp = tile.getComponent("TileBase");
+                let candTileComp = tile.getComponent(TileBase);
                 if(candTileComp.isCommonTile()) {
                     let candRow = candTileComp.getRow();
                     let candCol = candTileComp.getCol();
@@ -498,12 +831,12 @@ export class TestBot extends Component {
 
 
     checkBonusTiles(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isBonusTile()) {
                         let candRow = tileComp.getRow();
@@ -513,14 +846,14 @@ export class TestBot extends Component {
 
                             let bonusType = tileComp.getTileType();
                             if(bonusType === "rocket_horizontal") {
-                                if(this.checkRocketHorizontalPattern(tiles, statuses, candRow)) {
+                                if(this.checkRocketHorizontalPattern(tiles, statuses, candRow, candCol)) {
                                     this.fieldComp.onTileClick(tile);
 
                                     return true;
                                 }
                             }
                             else if(bonusType === "rocket_vertical") {
-                                if(this.checkRocketVerticalPattern(tiles, statuses, candCol)) {
+                                if(this.checkRocketVerticalPattern(tiles, statuses, candCol, candRow)) {
                                     this.fieldComp.onTileClick(tile);
 
                                     return true;
@@ -542,23 +875,23 @@ export class TestBot extends Component {
         return false;
     }
 
-    checkRocketHorizontalPattern(tiles: Node[][], statuses: Node[][], row: number): boolean {
-        for(let col = 0; col <= 8; col++) {
-            let tile = tiles[row][col];
-            let status = statuses[row][col];
+    checkRocketHorizontalPattern( tiles: Node[][], statuses: Node[][], row: number, rocketCol: number): boolean {
+        for(let col = 0; col < tiles[row].length; col++) {
 
-            if(tile !== null) {
-                let tileComp = tile.getComponent("TileBase");
-                if(tileComp.isSpecialTile()) {
-                    return true;
-                }
+            if(col === rocketCol) continue;
 
-                if(tileComp.isBonusTile()) {
+            const tile = tiles[row][col];
+            const status = statuses[row]?.[col];
+
+            if(tile?.isValid) {
+                const tileComp = tile.getComponent(TileBase);
+
+                if( tileComp?.isSpecialTile() || tileComp?.isBonusTile() ) {
                     return true;
                 }
             }
 
-            if(status !== null) {
+            if(status?.isValid) {
                 return true;
             }
         }
@@ -566,23 +899,23 @@ export class TestBot extends Component {
         return false;
     }
 
-    checkRocketVerticalPattern(tiles: Node[][], statuses: Node[][], col: number): boolean {
-        for(let row = 0; row <= 8; row++) {
-            let tile = tiles[row][col];
-            let status = statuses[row][col];
+    checkRocketVerticalPattern( tiles: Node[][], statuses: Node[][], col: number, rocketRow: number): boolean {
+        for(let row = 0; row < tiles.length; row++) {
 
-            if(tile !== null) {
-                let tileComp = tile.getComponent("TileBase");
-                if(tileComp.isSpecialTile()) {
-                    return true;
-                }
+            if(row === rocketRow) continue;
 
-                if(tileComp.isBonusTile()) {
+            const tile = tiles[row]?.[col];
+            const status = statuses[row]?.[col];
+
+            if(tile?.isValid) {
+                const tileComp = tile.getComponent(TileBase);
+
+                if( tileComp?.isSpecialTile() || tileComp?.isBonusTile() ) {
                     return true;
                 }
             }
 
-            if(status !== null) {
+            if(status?.isValid) {
                 return true;
             }
         }
@@ -590,48 +923,238 @@ export class TestBot extends Component {
         return false;
     }
 
-    checkBombPattern(tiles: Node[][], statuses: Node[][], row: number, col: number): boolean {
+    checkBombPattern(
+        tiles: Node[][],
+        statuses: Node[][],
+        row: number,
+        col: number
+    ): boolean {
+
         for(let i = row - 1; i <= row + 1; i++) {
             for(let j = col - 1; j <= col + 1; j++) {
-                if(i < 0 || i > 8 || j < 0 || j > 8) {
+
+                if(
+                    i < 0 ||
+                    i >= tiles.length ||
+                    j < 0 ||
+                    j >= tiles[i].length
+                ) {
                     continue;
                 }
 
-                let tile = tiles[row][col];
-                let status = statuses[row][col];
+                if(i === row && j === col) {
+                    continue;
+                }
 
-                if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
-                    if(tileComp.isSpecialTile()) {
-                        return true;
-                    }
+                const tile = tiles[i][j];
+                const status = statuses[i]?.[j];
 
-                    if(tileComp.isBonusTile()) {
+                if(tile?.isValid) {
+                    const tileComp = tile.getComponent(TileBase);
+
+                    if(
+                        tileComp?.isSpecialTile() ||
+                        tileComp?.isBonusTile()
+                    ) {
                         return true;
                     }
                 }
 
-                if(status !== null) {
+                if(status?.isValid) {
                     return true;
                 }
             }
-
         }
 
         return false;
     }
 
+    private checkBestCommonMatch(
+        tiles: Node[][],
+        statuses: Node[][],
+        minMatches: number = 2
+    ): boolean {
+
+        let bestTile: Node | null = null;
+        let bestScore = -Infinity;
+
+        const directions = [
+            [1, 0],
+            [-1, 0],
+            [0, 1],
+            [0, -1]
+        ];
+
+        for(let row = 0; row < tiles.length; row++) {
+            for(let col = 0; col < tiles[row].length; col++) {
+
+                const tile = tiles[row][col];
+
+                if(!tile?.isValid) continue;
+
+                const tileComp = tile.getComponent(TileBase);
+
+                if(!tileComp?.isCommonTile()) continue;
+
+                if(!this.fieldComp.isInteractionAvailable(
+                    row,
+                    col
+                )) {
+                    continue;
+                }
+
+                const matches = tileComp.getMatches(
+                    tiles,
+                    statuses,
+                    false
+                );
+
+                if(matches.length < minMatches) continue;
+
+                const matchSize = matches.length;
+
+                let bonusScore = 0;
+
+                if(matchSize >= 9) {
+                    bonusScore = 10000;
+                }
+                else if(matchSize >= 7) {
+                    bonusScore = 5000;
+                }
+                else if(matchSize >= 5) {
+                    bonusScore = 2000;
+                }
+
+                const adjacentSpecials = new Set<Node>();
+                const affectedStatuses = new Set<Node>();
+
+                let directGoals = 0;
+
+                for(const matchedTile of matches) {
+
+                    if(!matchedTile?.isValid) continue;
+
+                    const matchedComp =
+                        matchedTile.getComponent(TileBase);
+
+                    if(!matchedComp) continue;
+
+                    const r = matchedComp.getRow();
+                    const c = matchedComp.getCol();
+
+                    const status = statuses[r]?.[c];
+
+                    if(status?.isValid) {
+                        affectedStatuses.add(status);
+                    }
+
+                    if(this.goals.includes(
+                        matchedComp.getTileType()
+                    )) {
+                        directGoals++;
+                    }
+
+                    for(const [dr, dc] of directions) {
+
+                        const neighbour =
+                            tiles[r + dr]?.[c + dc];
+
+                        if(!neighbour?.isValid) continue;
+
+                        const neighbourComp =
+                            neighbour.getComponent(TileBase);
+
+                        if(neighbourComp?.isSpecialTile()) {
+                            const type = neighbourComp.getTileType();
+
+                            const bonusOnly = type === 'hive' || type === 'big_hive' || type === 'box_iron';
+
+                            if(!bonusOnly) {
+                                adjacentSpecials.add(neighbour);
+                            }
+                        }
+                    }
+                }
+
+                let comboPotential = 0;
+
+                if(matchSize >= 5) {
+                    for(const [dr, dc] of directions) {
+
+                        const neighbour =
+                            tiles[row + dr]?.[col + dc];
+
+                        if(!neighbour?.isValid) continue;
+
+                        const comp = neighbour.getComponent(TileBase);
+
+                        if(!comp?.isBonusTile() || comp.isTileActivated() || matches.includes(neighbour)) {
+                            continue;
+                        }
+
+                        if(!this.fieldComp.isInteractionAvailable( comp.getRow(), comp.getCol() )) {
+                            continue;
+                        }
+
+                        const type = comp.getTileType();
+
+                        const isDisco =
+                            type === 'multi' ||
+                            type === 'super' ||
+                            type === 'discoball' ||
+                            this.availableColors.includes(type);
+
+                        let value = 1500;
+
+                        if(matchSize >= 9 && isDisco) {
+                            value = 6000;
+                        }
+                        else if(matchSize >= 9 || isDisco) {
+                            value = 4500;
+                        }
+
+                        comboPotential = Math.max(
+                            comboPotential,
+                            value
+                        );
+                    }
+                }
+
+                const bottomScore = (tiles.length - 1 - row) * 25;
+
+                const score =
+                    bonusScore +
+                    comboPotential +
+                    matchSize * 20 +
+                    adjacentSpecials.size * 35 +
+                    affectedStatuses.size * 35 +
+                    directGoals * 50 +
+                    bottomScore;
+
+                if(score > bestScore) {
+                    bestScore = score;
+                    bestTile = tile;
+                }
+            }
+        }
+
+        if(!bestTile?.isValid) return false;
+
+        this.fieldComp.onTileClick(bestTile);
+
+        return true;
+    }
 
     checkCommonTiles(tiles: Node[][], statuses: Node[][]): boolean {
         let maximalCommonMatch = 1;
         let choosenCommonTile = null;
 
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isCommonTile()) {
                         let candRow = tileComp.getRow();
@@ -661,12 +1184,12 @@ export class TestBot extends Component {
 
 
     checkAbsolutePrioritySpecTiles(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isSpecialTile()) {
                         let tileType = tileComp.getTileType();
@@ -707,12 +1230,12 @@ export class TestBot extends Component {
 
 
     checkPrioritySpecTiles(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isSpecialTile()) {
                         let tileType = tileComp.getTileType();
@@ -742,12 +1265,12 @@ export class TestBot extends Component {
         let maximalCommonMatch = 1;
         let choosenCommonTile = null;
 
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isCommonTile()) {
                         let candRow = tileComp.getRow();
@@ -780,14 +1303,14 @@ export class TestBot extends Component {
 
 
     checkStatuses(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 let status = statuses[row][col];
                 if(status !== null && tile !== null) {
-                    let statusComp = status.getComponent("StatusBase");
-                    let tileComp = tile.getComponent("TileBase");
+                    let statusComp = status.getComponent(StatusBase);
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isCommonTile()) {
                         if(this.fieldComp.isInteractionAvailable(row, col)) {
@@ -820,12 +1343,12 @@ export class TestBot extends Component {
 
 
     checkBonusTilesLowPriority(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isBonusTile()) {
                         let candRow = tileComp.getRow();
@@ -845,14 +1368,14 @@ export class TestBot extends Component {
 
 
     checkComboBonus(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
-                    if(tileComp.isBonusTile()) {
+                    if(tileComp.isBonusTile() && !tileComp.isTileActivated()) {
                         let candRow = tileComp.getRow();
                         let candCol = tileComp.getCol();
 
@@ -861,9 +1384,17 @@ export class TestBot extends Component {
                             let adjTiles = tileComp.getAdjacentTiles(tiles);
                             for(let i = 0; i < adjTiles.length; i++) {
                                 const adjTile = adjTiles[i];
-                                if(adjTile !== null) {
-                                    const adjTileComponent = adjTile.getComponent("TileBase");
-                                    if(adjTileComponent.isBonusTile()) {
+                                if(adjTile?.isValid) {
+                                    const adjTileComponent =
+                                        adjTile.getComponent(TileBase);
+                                    if(
+                                        adjTileComponent?.isBonusTile() &&
+                                        !adjTileComponent.isTileActivated() &&
+                                        this.fieldComp.isInteractionAvailable(
+                                            adjTileComponent.getRow(),
+                                            adjTileComponent.getCol()
+                                        )
+                                    ) {
                                         this.fieldComp.onTileClick(tile);
                                         return true;
                                     }
@@ -879,14 +1410,14 @@ export class TestBot extends Component {
     }
 
     checkHighPriorityComboBonus(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
-                    if(tileComp.isBonusTile()) {
+                    if(tileComp.isBonusTile() && !tileComp.isTileActivated()) {
                         let candRow = tileComp.getRow();
                         let candCol = tileComp.getCol();
 
@@ -898,9 +1429,17 @@ export class TestBot extends Component {
                                 let adjTiles = tileComp.getAdjacentTiles(tiles);
                                 for(let i = 0; i < adjTiles.length; i++) {
                                     const adjTile = adjTiles[i];
-                                    if(adjTile !== null) {
-                                        const adjTileComponent = adjTile.getComponent("TileBase");
-                                        if(adjTileComponent.isBonusTile()) {
+                                    if(adjTile?.isValid) {
+                                        const adjTileComponent =
+                                            adjTile.getComponent(TileBase);
+                                        if(
+                                            adjTileComponent?.isBonusTile() &&
+                                            !adjTileComponent.isTileActivated() &&
+                                            this.fieldComp.isInteractionAvailable(
+                                                adjTileComponent.getRow(),
+                                                adjTileComponent.getCol()
+                                            )
+                                        ) {
                                             this.fieldComp.onTileClick(tile);
                                             return true;
                                         }
@@ -918,12 +1457,12 @@ export class TestBot extends Component {
 
 
     checkSpecTiles_Circle_1(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isSpecialTile()) {
                         if(this.findCircleMatch_1(tiles, statuses, tileComp)) {
@@ -943,7 +1482,7 @@ export class TestBot extends Component {
 
         for(let i = 0; i < clickCandidates.length; i++) {
             if(clickCandidates[i] !== null) {
-                let candTileComp = clickCandidates[i].getComponent("TileBase");
+                let candTileComp = clickCandidates[i].getComponent(TileBase);
                 if(candTileComp.isCommonTile()) {
                     let candRow = candTileComp.getRow();
                     let candCol = candTileComp.getCol();
@@ -965,12 +1504,12 @@ export class TestBot extends Component {
 
 
     checkSpecTiles_Circle_2(tiles: Node[][], statuses: Node[][]): boolean {
-        for (let row = 8; row >= 0; row--) {
-            for (let col = 0; col <= 8; col++) {
+        for (let row = tiles.length - 1; row >= 0; row--) {
+            for (let col = 0; col < tiles[row].length; col++) {
 
                 let tile = tiles[row][col];
                 if(tile !== null) {
-                    let tileComp = tile.getComponent("TileBase");
+                    let tileComp = tile.getComponent(TileBase);
 
                     if(tileComp.isSpecialTile()) {
                         if(this.findCircleMatch_2(tiles, statuses, tileComp)) {
@@ -984,13 +1523,12 @@ export class TestBot extends Component {
         return false;
     }
 
-
     findCircleMatch_2(tiles: Node[][], statuses: Node[][], tileComp: TileBase) {
         let clickCandidates = tileComp.getAdditionalTiles_2(tiles);
 
         for(let i = 0; i < clickCandidates.length; i++) {
             if(clickCandidates[i] !== null) {
-                let candTileComp = clickCandidates[i].getComponent("TileBase");
+                let candTileComp = clickCandidates[i].getComponent(TileBase);
                 if(candTileComp.isCommonTile()) {
                     let candRow = candTileComp.getRow();
                     let candCol = candTileComp.getCol();
@@ -1010,6 +1548,96 @@ export class TestBot extends Component {
         return false;
     }
 
+    private setQuietTestConsole() {
+        if(this.restoreTestConsole) return;
+
+        const originalLog = console.log;
+        const originalWarn = console.warn;
+
+        const quietLogTags = [
+            '[UITILE SPINE DEBUG]',
+            '[FIELD TILE CLICK]',
+            '[ROCKET SPAWN COMPLETE]',
+            '[ROCKET DESTROY]',
+            '[ROCKET BEFORE SPAWN]',
+            '[ROCKET ACTIVATION PATH]',
+            '[ROCKET EXPLOSION OVERLAY]',
+            '[BONUS POOL ACTIVATE]',
+            '[DISCO SPINE LINE]',
+            '[DISCO LINE ARRIVED]',
+            '[PUMPKIN ANIMATION]'
+        ];
+
+        const quietWarnTags = [
+            '[EXTRA HIT ROCKET]',
+            '[TileCollectFx] interrupt:',
+            '[BONUS COLLECT] Target visual aborted'
+        ];
+
+        const quietLog = (...args: any[]) => {
+
+            const message = String(args[0] ?? '');
+
+            if(quietLogTags.some(tag => message.includes(tag))) {
+                return;
+            }
+
+            originalLog.apply(console, args);
+        };
+
+        const quietWarn = (...args: any[]) => {
+
+            const message = String(args[0] ?? '');
+
+            if(quietWarnTags.some(tag => message.includes(tag))) {
+
+                if(this.testReport) {
+
+                    const warnings =
+                        this.testReport.suppressedWarnings ?? {};
+
+                    const tag = quietWarnTags.find(
+                        value => message.includes(value)
+                    );
+
+                    warnings[tag] = (warnings[tag] ?? 0) + 1;
+
+                    this.testReport.suppressedWarnings = warnings;
+                }
+
+                return;
+            }
+
+            originalWarn.apply(console, args);
+        };
+
+        console.log = quietLog;
+        console.warn = quietWarn;
+
+        this.restoreTestConsole = () => {
+
+            if(console.log === quietLog) {
+                console.log = originalLog;
+            }
+
+            if(console.warn === quietWarn) {
+                console.warn = originalWarn;
+            }
+        };
+    }
+
+    onDestroy() {
+        this.unscheduleAllCallbacks();
+
+        this.restoreTestConsole?.();
+        this.restoreTestConsole = null;
+
+        this.field?.off(
+            "level_init",
+            this.onTestLevelInit,
+            this
+        );
+    }
 
     isActive(): boolean {
         return this.isBotActive;
