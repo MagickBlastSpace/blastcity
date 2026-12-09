@@ -7,13 +7,9 @@ const { ccclass } = _decorator;
 export class BoxYellow extends Box {
 
     getDamage(damageType: string) {
-        if (damageType === 'bonus') {
-            this.strength--;
-        }
-        else if (damageType === 'yellow' && !this.isDamaged) {
-            this.strength--;
-            this.setAsDamaged();
-        }
+        if(damageType !== 'bonus' && damageType !== 'yellow') return;
+
+        super.getDamage(damageType);
     }
 
     startDestroyConsequences() {

@@ -272,14 +272,15 @@ export class SaveData extends Component {
 		);
 
 		levelState.startPool = fieldComp.getStartSpawnPool();
-		levelState.spawnPools = fieldComp.getSpawnPools();
+        levelState.spawnPools = fieldComp.getSpawnPools();
         levelState.refillPools = fieldComp.getRemainingRefillPools();
-		levelState.rocketPreset = fieldComp.getRocketPreset();
-		levelState.dynamiteGoals = fieldComp.getDynamiteGoals();
-		levelState.cosmorocketGoals = fieldComp.getCosmorocketGoals();
+        levelState.dynamicSpawn = fieldComp.getDynamicSpawnData();
+        levelState.rocketPreset = fieldComp.getRocketPreset();
+        levelState.dynamiteGoals = fieldComp.getDynamiteGoals();
+        levelState.cosmorocketGoals = fieldComp.getCosmorocketGoals();
 
-		levelState.goals = levelComp.getGoals();
-		levelState.movesCount = levelComp.getMoves();
+        levelState.goals = levelComp.getGoals();
+        levelState.movesCount = levelComp.getMoves();
 		levelState.difficulty = levelComp.getDifficulty();
 		levelState.movesShopStage = movesShopComp.getCurrentStage();
 

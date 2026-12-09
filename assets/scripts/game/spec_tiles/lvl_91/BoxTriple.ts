@@ -27,28 +27,9 @@ export class BoxTriple extends Box {
     }
 
 
-    getDamage(damageType: string) {
-        const previousStrength = this.strength;
-
-        super.getDamage(damageType);
-
-        if (this.strength >= previousStrength) {
-            return;
-        }
-
-        if (this.strength > 0) {
-            this.playDamageSound();
-        }
-
-        switch (this.strength) {
-            case 2:
-                this.playHitAnimation('hit_1', 'idle_2');
-                break;
-
-            case 1:
-                this.playHitAnimation('hit_2', 'idle_3');
-                break;
-        }
+    protected onLayerDamaged(): void {
+        this.playDamageSound();
+        super.onLayerDamaged();
     }
 
 

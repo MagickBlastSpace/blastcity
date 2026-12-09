@@ -9,14 +9,22 @@ import {
     TextAsset,
     Vec2,
 } from 'cc';
-import { NATIVE } from 'cc/env';
+import { NATIVE, PREVIEW } from 'cc/env';
+import type { DynamicSpawnData } from '../game/DynamicSpawnController';
+import { parseDynamicSpawn } from '../game/DynamicSpawnController';
 import type { GenerationGroupsData } from '../game/LevelGroupResolver';
 import { parseGenerationGroups } from '../game/LevelGroupResolver';
 import { LevelIdTranslator } from './LevelIdTranslator';
 import { SaveData } from './SaveData';
 import { Statistics } from './Statistics';
 import { UserData } from './UserData';
+
 const { ccclass, property } = _decorator;
+const USE_LOCAL_TEST_LEVELS = false;
+const USE_TOON_BLAST_CAMPAIGN_V11 = true;
+const TOON_BLAST_CAMPAIGN_V11_LEVEL_COUNT = 400;
+
+const LOCAL_LEVELS_URL = 'http://127.0.0.1:8765/levels.txt';
 
 @ccclass('SpecialTileData')
 export class SpecialTileData {
@@ -164,6 +172,7 @@ export class LevelData {
 	spawnPools: string[][] = [];
     refillPools: string[][] = [];
     generationGroups: GenerationGroupsData | null = null;
+    dynamicSpawn: DynamicSpawnData | null = null;
 
 	@property([GoalData])
 	goals: GoalData[] = [];
@@ -196,6 +205,13 @@ export class LevelData {
 		levelData.id = (jsonData.id || '').toLowerCase();
 
         levelData.generationGroups = parseGenerationGroups( jsonData.generationGroups);
+        try {
+            levelData.dynamicSpawn = parseDynamicSpawn(jsonData.dynamicSpawn);
+        } catch(error) {
+            // Fail closed to existing static gameplay for malformed optional data.
+            levelData.dynamicSpawn = null;
+            console.error('[DYNAMIC SPAWN] Invalid config', levelData.id, error);
+        }
 
         const width = jsonData.width ?? 9;
         const height = jsonData.height ?? 9;
@@ -438,6 +454,7 @@ export class LevelData {
                 pool.map((id) => id.toLowerCase())
             ),
             generationGroups: this.generationGroups,
+            dynamicSpawn: this.dynamicSpawn,
 			goals: this.goals.map((goal) => ({
 				id: goal.id,
 				count: goal.count,
@@ -549,12 +566,55 @@ export class GameData extends Component {
 	}
 
 	updateLevelStage() {
+        if(PREVIEW && USE_LOCAL_TEST_LEVELS) {
+            this.maxProgress = 400;
+
+            if(this.levelStage !== 0) {
+
+                this.node.emit('level_stage_update');
+
+                this.levelStage = 0;
+
+                this.tryLoadLevels();
+            }
+
+            return;
+        }
 
         let progress =
             gamepush.player.get('score');
 
         let maxStages =
             gamepush.variables.get('max_stage');
+
+        if (USE_TOON_BLAST_CAMPAIGN_V11) {
+            this.maxProgress = TOON_BLAST_CAMPAIGN_V11_LEVEL_COUNT;
+
+            const newStage =
+                Number(progress) >= this.maxProgress
+                    ? Number(maxStages) + 1
+                    : 0;
+
+            if (newStage > this.levelStage) {
+                this.node.emit('level_stage_update');
+
+                this.levelStage = newStage;
+
+                console.log(
+                    '[CAMPAIGN V11] Level stage resolved:',
+                    {
+                        progress,
+                        maxProgress: this.maxProgress,
+                        stage: newStage,
+                        kingLeague: Number(progress) >= this.maxProgress
+                    }
+                );
+
+                this.tryLoadLevels();
+            }
+
+            return;
+        }
 
         let stagesAmount = 0;
         let newStage = 0;
@@ -686,6 +746,20 @@ export class GameData extends Component {
 	}
 
 	getLevelDataByNumber(progress: number): LevelData {
+        if(PREVIEW && USE_LOCAL_TEST_LEVELS) {
+            const index = Math.max(
+                0,
+                Math.min(
+                    Math.floor(Number.isFinite(progress) ? progress : 0),
+                    this.levels.length - 1
+                )
+            );
+
+            this.lastLevel = this.levels[index];
+
+            return this.lastLevel;
+        }
+
 		const isArtPreview =
 			NATIVE &&
 			(globalThis as any).gamepush?.__artPreview === true;
@@ -792,30 +866,85 @@ export class GameData extends Component {
 		}
 	}
 
-	loadLevelsFromGamePush() {
-		this.levels = [];
+    loadLevelsFromGamePush() {
+        this.levels = [];
 
-		let difficulty = 'A';
-		if (gamepush.experiments.has('LDT', 'B')) {
-			difficulty = 'B';
-		}
+        if (PREVIEW && USE_LOCAL_TEST_LEVELS) {
+            console.log('[LOCAL LEVELS] Loading local campaign');
 
-		let maxStages = gamepush.variables.get('max_stage');
-		let levelVariableName =
-			this.levelStage > maxStages
-				? 'levels_king_league'
-				: 'levels_' + difficulty + '_' + this.levelStage;
+            this.loadLevelsFromURL(LOCAL_LEVELS_URL)
+                .catch(error => {
+                    console.error('[LOCAL LEVELS] Loading failed', error);
+                });
 
-		console.log('Loading Level Stage: ' + levelVariableName);
+            this.node.emit('experiment', 'A');
 
-		console.log(
-			`[STARTUP +${performance.now().toFixed(0)}ms] Level file selected: ${levelVariableName}`,
-		);
+            return;
+        }
 
-		this.loadLevelsFromURL(gamepush.variables.get(levelVariableName));
+        let difficulty = 'A';
 
-		this.node.emit('experiment', difficulty);
-	}
+        if (gamepush.experiments.has('LDT', 'B')) {
+            difficulty = 'B';
+        }
+
+        const maxStages = Number(
+            gamepush.variables.get('max_stage')
+        );
+
+        const isKingLeague = this.levelStage > maxStages;
+
+        let levelVariableName: string;
+
+        if (isKingLeague) {
+            levelVariableName = 'levels_king_league';
+
+        } else if (USE_TOON_BLAST_CAMPAIGN_V11) {
+            levelVariableName = 'levels_A_0_v11';
+            difficulty = 'A';
+
+        } else {
+            levelVariableName =
+                'levels_' + difficulty + '_' + this.levelStage;
+        }
+
+        const url = gamepush.variables.get(levelVariableName);
+
+        console.log('Loading Level Stage: ' + levelVariableName);
+
+        console.log(
+            `[STARTUP +${performance.now().toFixed(0)}ms] ` +
+            `Level file selected: ${levelVariableName}`
+        );
+
+        console.log('[CAMPAIGN] Selected level source', {
+            variable: levelVariableName,
+            url,
+            stage: this.levelStage,
+            maxProgress: this.maxProgress,
+            kingLeague: isKingLeague
+        });
+
+        if (typeof url !== 'string' || !url.trim()) {
+            console.error(
+                '[CAMPAIGN] Level file URL is missing:',
+                levelVariableName
+            );
+
+            return;
+        }
+
+        this.loadLevelsFromURL(url)
+            .catch(error => {
+                console.error(
+                    '[CAMPAIGN] Loading failed:',
+                    levelVariableName,
+                    error
+                );
+            });
+
+        this.node.emit('experiment', difficulty);
+    }
 
 	loadLevelsFromURL(url: string): Promise<void> {
 		console.log(
@@ -856,8 +985,6 @@ export class GameData extends Component {
                         );
 						levelDataArray.push(levelData);
 					}
-
-
 
 					console.log(
 						`[STARTUP +${performance.now().toFixed(0)}ms] Levels parsed: ${

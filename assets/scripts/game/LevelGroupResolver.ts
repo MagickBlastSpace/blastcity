@@ -11,6 +11,7 @@ type GroupLevel = {
 };
 
 const COLORS = new Set(['yellow', 'red', 'blue', 'green', 'purple']);
+const GROUP_ITEMS = new Set([...COLORS, 'bomb', 'rocket_horizontal', 'rocket_vertical', 'discoball', 'crystalball', 'crystalball_yellow', 'crystalball_red', 'crystalball_blue', 'crystalball_green', 'crystalball_purple', 'gargoyle', 'hive', 'lamp', 'pumpkin', 'shell']);
 const COLOR_REF = /^color_group_([1-6])$/;
 const ITEM_REF = /^group_([1-9]|1[01])$/;
 
@@ -37,9 +38,13 @@ export function parseGenerationGroups(raw: unknown): GenerationGroupsData | null
     const palette = parseColors(data.colorGroupColors, 'colorGroupColors');
     check(data.itemGroups !== null && typeof data.itemGroups === 'object' && !Array.isArray(data.itemGroups), 'invalid itemGroups');
     const itemGroups: Record<string, string[]> = {};
-    for (const [id, items] of Object.entries(data.itemGroups as Record<string, unknown>)) {
+    const rawGroups = data.itemGroups as Record<string, unknown>;
+    for (const id of Object.keys(rawGroups)) {
+        const items = rawGroups[id];
         check(ITEM_REF.test(id), `invalid group ID ${id}`);
-        itemGroups[id] = parseColors(items, id);
+        check(Array.isArray(items) && items.length > 0 && items.length <= 10000, `${id}: invalid weighted item list`);
+        check(items.every(item => typeof item === 'string' && GROUP_ITEMS.has(item)), `${id}: unsupported group item`);
+        itemGroups[id] = [...items];
     }
     return { colorGroupColors: palette, itemGroups };
 }
@@ -52,7 +57,6 @@ export function resolveLevelGroups<T extends GroupLevel>(level: T, random: () =>
 
     const data = parseGenerationGroups(level.generationGroups);
     check(data, `level ${level.id ?? ''}: group reference without generationGroups`);
-
     for (const id of refs) {
         check(COLOR_REF.test(id) || (ITEM_REF.test(id) && Object.prototype.hasOwnProperty.call(data.itemGroups, id)), `unknown group reference ${id}`);
     }
