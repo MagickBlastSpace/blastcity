@@ -1,4 +1,4 @@
-import { _decorator, EventTouch, Node, sp, Sprite, SpriteFrame, Vec2 } from 'cc';
+import { _decorator, EventTouch, isValid, Node, sp, Sprite, SpriteFrame, Vec2 } from 'cc';
 import { UITile } from '../../../ui/UITile';
 import { Lamp } from '../lvl_51/Lamp';
 
@@ -13,14 +13,15 @@ export class Pumpkin extends Lamp {
     @property(SpriteFrame)
     hp3: SpriteFrame | null = null;
 
-    @property(SpriteFrame)
+    @property({ type: SpriteFrame, override: true })
     hp2: SpriteFrame | null = null;
 
-    @property(SpriteFrame)
+    @property({ type: SpriteFrame, override: true })
     hp1: SpriteFrame | null = null;
 
     private isPumpkinDamageInProgress: boolean = false;
     private isPumpkinAnimationPlaying: boolean = false;
+    private isPumpkinSpineReady: boolean = false;
 
 
     private isPumpkinTile(): boolean {
@@ -34,7 +35,7 @@ export class Pumpkin extends Lamp {
 
 
     private restorePumpkinState(): void {
-        if(!this.isPumpkinTile()) return;
+         if(!this.isPumpkinTile() || !this.isPumpkinSpineReady ) return;
 
         const strength = this.getStrength();
         if(strength <= 0 || strength > 3) return;
@@ -51,7 +52,24 @@ export class Pumpkin extends Lamp {
         const animationData = skeleton.findAnimation(stateAnimation);
 
         if(!animationData) {
-            console.warn('[PUMPKIN STATE] Animation missing:', stateAnimation);
+            console.warn('[PUMPKIN STATE] Animation missing:', {
+                requestedAnimation: stateAnimation,
+                strength: strength,
+                skeletonNode: skeleton.node?.name,
+                skeletonData: skeleton.skeletonData?.name,
+                animations: [
+                    'touch_1',
+                    'touch_2',
+                    'touch_3',
+                    'hit_1',
+                    'hit_2',
+                    'destroy'
+                ].map(name => ({
+                    name,
+                    available: !!skeleton.findAnimation(name)
+                }))
+            });
+
             return;
         }
 
@@ -112,7 +130,7 @@ export class Pumpkin extends Lamp {
 
         if(restoreAfter) {
             skeleton.setTrackCompleteListener(track, () => {
-                if(!this.node.isValid || !skeleton.isValid) return;
+                if(!isValid(this, true) || !isValid(this.node, true) || !isValid(skeleton, true)) return;
                 if(this.getStrength() !== strength) return;
                 if(skeleton.getCurrent(0) !== track) return;
 
@@ -168,6 +186,8 @@ export class Pumpkin extends Lamp {
 
 
     init(row: number, col: number, tileType: string) {
+        this.isPumpkinSpineReady = false;
+
         super.init(row, col, tileType);
 
         this.isPumpkinDamageInProgress = false;
@@ -178,7 +198,6 @@ export class Pumpkin extends Lamp {
 
         if(!this.isPumpkinTile()) return;
 
-        // Убираем обработчики фонарика у тыковки.
         this.node.off('lamp_touch', this.playLampTouch, this);
         this.node.off('touch_feedback', this.playLampTouch, this);
 
@@ -203,6 +222,8 @@ export class Pumpkin extends Lamp {
 
             skeleton.clearTracks();
             skeleton.setToSetupPose();
+
+            this.isPumpkinSpineReady = true;
 
             this.restorePumpkinState();
         }

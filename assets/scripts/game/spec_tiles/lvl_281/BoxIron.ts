@@ -5,9 +5,9 @@ const { ccclass, property } = _decorator;
 @ccclass('BoxIron')
 export class BoxIron extends Box {
     getDamage(damageType: string) {
-        if(damageType === "bonus") {
-            this.strength--;
-        }
+        if(damageType !== 'bonus') return;
+
+        super.getDamage(damageType);
     }
 
     startDestroyConsequences() {

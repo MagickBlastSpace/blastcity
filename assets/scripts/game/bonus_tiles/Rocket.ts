@@ -1,4 +1,4 @@
-import { _decorator, instantiate, Node, sp, Sprite, SpriteFrame, tween, Vec2, Vec3 } from 'cc';
+import { _decorator, instantiate, isValid, Node, sp, Sprite, SpriteFrame, tween, Vec2, Vec3 } from 'cc';
 import { UITile } from '../../ui/UITile';
 import { TileBase } from '../TileBase';
 import { BonusTileBase } from './BonusTileBase';
@@ -435,7 +435,11 @@ export class Rocket extends BonusTileBase {
     }
 
     private restoreRocketIcon(): void {
-        if (!this.node.isValid || this.isActivated) {
+        if (
+            !isValid(this, true) ||
+            !isValid(this.node, true) ||
+            this.isActivated
+        ) {
             return;
         }
 
@@ -477,27 +481,44 @@ export class Rocket extends BonusTileBase {
             finished = true;
             this.spawnVisualInOverlay = null;
 
-            if (visualNode.isValid) {
-                if (this.node.isValid && originalParent.isValid) {
-                    if (visualNode.parent !== originalParent) {
-                        visualNode.setParent(originalParent);
-                    }
-
-                    visualNode.setPosition(originalPosition);
-                    visualNode.setRotation(originalRotation);
-                    visualNode.setScale(originalScale);
-                    visualNode.active = false;
-                } else {
+            if (
+                !isValid(this, true) ||
+                !isValid(this.node, true) ||
+                !isValid(originalParent, true)
+            ) {
+                if (isValid(visualNode, true)) {
                     visualNode.destroy();
                 }
+
+                return;
+            }
+
+            if (isValid(visualNode, true)) {
+                if (visualNode.parent !== originalParent) {
+                    visualNode.setParent(originalParent);
+                }
+
+                visualNode.setPosition(originalPosition);
+                visualNode.setRotation(originalRotation);
+                visualNode.setScale(originalScale);
+                visualNode.active = false;
             }
 
             this.restoreRocketIcon();
 
             if (reason === 'complete') {
-                console.log( '[ROCKET SPAWN COMPLETE]', this.node.uuid, this.tileType );
+                console.log(
+                    '[ROCKET SPAWN COMPLETE]',
+                    this.node?.uuid,
+                    this.tileType
+                );
             } else {
-                console.warn( '[ROCKET SPAWN RECOVERED]', this.node.uuid, this.tileType, reason );
+                console.warn(
+                    '[ROCKET SPAWN RECOVERED]',
+                    this.node?.uuid,
+                    this.tileType,
+                    reason
+                );
             }
         };
 

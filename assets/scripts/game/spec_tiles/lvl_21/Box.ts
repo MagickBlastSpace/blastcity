@@ -72,12 +72,37 @@ export class Box extends SpecTileBase {
 
 
     getDamage(damageType: string) {
+        const previousStrength = this.strength;
+
         if(damageType === 'bonus') {
             this.strength--;
         }
         else if(!this.isDamaged) {
             this.strength--;
             this.setAsDamaged();
+        }
+
+        if(this.strength < previousStrength && this.strength > 0) {
+            this.onLayerDamaged();
+        }
+    }
+
+    protected onLayerDamaged(): void {
+        if(!this.boxSpine?.skeletonData) return;
+
+        const animationIndex = 3 - this.strength;
+        if(animationIndex !== 1 && animationIndex !== 2) return;
+
+        const hitAnimation = `hit_${animationIndex}`;
+        const idleAnimation = `idle_${animationIndex + 1}`;
+
+        if(!this.boxSpine.findAnimation(idleAnimation)) return;
+
+        if(this.boxSpine.findAnimation(hitAnimation)) {
+            this.playHitAnimation(hitAnimation, idleAnimation);
+        }
+        else {
+            this.boxSpine.setAnimation(0, idleAnimation, true);
         }
     }
 
@@ -109,7 +134,9 @@ export class Box extends SpecTileBase {
                 return;
         }
 
-        this.boxSpine.setAnimation(0, idleAnimation, true);
+        if(this.boxSpine.skeletonData && this.boxSpine.findAnimation(idleAnimation)) {
+            this.boxSpine.setAnimation(0, idleAnimation, true);
+        }
     }
 
 

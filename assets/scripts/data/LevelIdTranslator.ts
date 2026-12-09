@@ -148,6 +148,12 @@ export class LevelIdTranslator {
             );
         }
 
+        if (Array.isArray(data.refillPools)) {
+            data.refillPools = data.refillPools.map(
+                (pool: any) => translatePool(pool)
+            );
+        }
+
         return translated;
     }
 }

@@ -68,11 +68,15 @@ export class Bottle extends SpecTileBase {
         let lowestRow = this.row;
         for(let i = this.row - 1; i >= 0; i--) {
             const tile = field[i][this.col];
-            if(tile !== null && tile !== undefined) {
-                const tileComp = tile.getComponent("TileBase");
-                if(!tileComp.isEmptyTile()) {
-                    lowestRow = tileComp.getRow();
-                }
+            // Null is a playable cell awaiting refill, not a permanent hole.
+            if(tile == null) {
+                lowestRow = i;
+                continue;
+            }
+
+            const tileComp = tile.getComponent("TileBase");
+            if(tileComp && !tileComp.isEmptyTile()) {
+                lowestRow = i;
             }
         }
 

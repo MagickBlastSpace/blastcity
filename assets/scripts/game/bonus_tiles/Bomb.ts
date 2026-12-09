@@ -1,4 +1,4 @@
-import { _decorator, Node, sp, Sprite, tween, Vec2, Vec3 } from 'cc';
+import { _decorator, isValid, Node, sp, Sprite, tween, Vec2, Vec3 } from 'cc';
 import { UITile } from '../../ui/UITile';
 import { TileBase } from '../TileBase';
 import { BonusTileBase } from './BonusTileBase';
@@ -414,7 +414,13 @@ export class Bomb extends BonusTileBase {
         const spine = this.bombSpine;
 
         const showFallbackIcon = (): void => {
-            if (!this.node.isValid || this.isActivated) return;
+            if (
+                !isValid(this, true) ||
+                !isValid(this.node, true) ||
+                this.isActivated
+            ) {
+                return;
+            }
 
             if (this.icon?.node?.isValid) {
                 this.icon.node.active = true;
@@ -450,13 +456,20 @@ export class Bomb extends BonusTileBase {
 
             this.spawnVisualInOverlay = null;
 
-            if (!visualNode.isValid) {
-                showFallbackIcon();
+            if (
+                !isValid(this, true) ||
+                !isValid(this.node, true) ||
+                !isValid(originalParent, true)
+            ) {
+                if (isValid(visualNode, true)) {
+                    visualNode.destroy();
+                }
+
                 return;
             }
 
-            if (!this.node.isValid || !originalParent.isValid) {
-                visualNode.destroy();
+            if (!isValid(visualNode, true)) {
+                showFallbackIcon();
                 return;
             }
 

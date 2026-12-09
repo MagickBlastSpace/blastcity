@@ -97,6 +97,14 @@ export class AssetsLoader extends Component {
             }
         }
 
+        for(const pool of level.refillPools ?? []) {
+            for(const tileId of pool) {
+                if(!this.currentSpecs.includes(tileId)) {
+                    this.currentSpecs.push(tileId);
+                }
+            }
+        }
+
         if(this.currentSpecs.includes("easteregg")) {
             if(!this.currentSpecs.includes("easteregg_blue")) {
                 this.currentSpecs.push("easteregg_blue");

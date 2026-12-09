@@ -1,5 +1,6 @@
 import { _decorator, Component, Node, Vec2 } from 'cc';
-import { ResolutionManager } from './ResolutionManager';
+import { TileBase } from '../game/TileBase';
+import { UIField } from '../ui/UIField';
 const { ccclass, property } = _decorator;
 
 @ccclass('Centraitor')
@@ -16,41 +17,142 @@ export class Centraitor extends Component {
     private numRows: number = 0;
     private numCols: number = 0;
 
-    private portraitOffset_Y: number = -200;
+    private availableArea: {
+        centerX: number;
+        centerY: number;
+        width: number;
+        height: number;
+        maxScale?: number;
+    } | null = null;
 
+    private boardGeometry: {
+        centerX: number;
+        centerY: number;
+        width: number;
+        height: number;
+    } | null = null;
 
     start() {
         this.field.on("centrate", (tiles) => this.centrateField(tiles));
     }
 
-    centrateField(field: Node[][]) {
+    public setAvailableArea(centerX: number, centerY: number, width: number, height: number, maxScale?: number): void {
+        if(!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+            return;
+        }
+
+        this.availableArea = {
+            centerX,
+            centerY,
+            width,
+            height,
+            maxScale
+        };
+
+        this.applyFieldLayout();
+    }
+
+    private applyFieldLayout(): void {
+        if(!this.availableArea || !this.boardGeometry) {
+            return;
+        }
+
+        const area = this.availableArea;
+        const board = this.boardGeometry;
+
+        const scale = Math.min(
+            area.width / board.width,
+            area.height / board.height,
+            area.maxScale ?? Infinity
+        );
+
+        if(!Number.isFinite(scale) || scale <= 0) {
+            return;
+        }
+
+        this.field.setScale(scale, scale, 1);
+
+        const posX = area.centerX - board.centerX * scale;
+
+        const posY =  area.centerY - board.centerY * scale;
+
+        this.field.setPosition( posX, posY, this.field.position.z );
+
+        console.log('[BOARD LAYOUT]', {
+            cols: this.numCols,
+            rows: this.numRows,
+            availableWidth: area.width,
+            availableHeight: area.height,
+            boardWidth: board.width,
+            boardHeight: board.height,
+            scale,
+            posX,
+            posY
+        });
+    }
+
+    centrateField(field: Node[][]): void {
+
         this.numRows = field.length;
         this.numCols = field.length > 0 ? field[0].length : 0;
 
-        let upperEmptySpaces = this.countUpperEmptySpaces(field);
-        let bottomEmptySpaces = this.countBottomEmptySpaces(field);
-        let leftEmptySpaces = this.countLeftEmptySpaces(field);
-        let rightEmptySpaces = this.countRightEmptySpaces(field);
+        this.boardGeometry = null;
 
-        //console.log(upperEmptySpaces + "-" + bottomEmptySpaces + "-" + leftEmptySpaces + "-" + rightEmptySpaces);
-        let scaleX = this.field.scale.x;
-        let scaleY = this.field.scale.y;
+        if(!this.numRows || !this.numCols) {
+            return;
+        }
 
-        let moveY = (upperEmptySpaces - bottomEmptySpaces) * this.tileSize * scaleX / 2;
-        let moveX = (rightEmptySpaces - leftEmptySpaces) * this.tileSize * scaleY / 2;
+        const upperEmptySpaces = this.countUpperEmptySpaces(field);
 
-        moveY = ResolutionManager.instance.isPortraitOrientation() ? moveY + this.portraitOffset_Y : moveY;
+        const bottomEmptySpaces = this.countBottomEmptySpaces(field);
 
-        this.move(this.startPosition.x + moveX, this.startPosition.y + moveY);
+        const leftEmptySpaces = this.countLeftEmptySpaces(field);
 
-        this.node.emit("render_borders", field, upperEmptySpaces, rightEmptySpaces, bottomEmptySpaces, leftEmptySpaces);
+        const rightEmptySpaces = this.countRightEmptySpaces(field);
+
+        const activeRows = this.numRows - upperEmptySpaces - bottomEmptySpaces;
+
+        const activeCols = this.numCols - leftEmptySpaces - rightEmptySpaces;
+
+        if(activeRows > 0 && activeCols > 0) {
+
+            const uiField = this.field.getComponent(UIField);
+
+            const tileSize = uiField?.tileSize ?? this.tileSize;
+            const spacing = uiField?.tileSpacing ?? 0;
+
+            const xOffset = uiField?.xOffset ?? -660;
+            const yOffset = uiField?.yOffset ?? -660;
+
+            const step = tileSize + spacing;
+
+            const centerCol = leftEmptySpaces + (activeCols - 1) / 2;
+
+            const centerRow = bottomEmptySpaces + (activeRows - 1) / 2;
+
+            this.boardGeometry = {
+
+                centerX: xOffset + centerCol * step,
+                centerY: yOffset + centerRow * step,
+
+                width:
+                    this.numCols * tileSize +
+                    (this.numCols - 1) * spacing,
+
+                height:
+                    this.numRows * tileSize +
+                    (this.numRows - 1) * spacing
+            };
+
+            this.applyFieldLayout();
+        }
+
+        this.node.emit('render_borders', field, upperEmptySpaces, rightEmptySpaces, bottomEmptySpaces, leftEmptySpaces );
     }
-
 
     move(posX: number, posY: number) {
         this.node.setPosition(posX, posY);
     }
-
 
     countUpperEmptySpaces(field: Node[][]): number {
         let empty = 0;
@@ -61,7 +163,7 @@ export class Centraitor extends Component {
                     return empty;
                 }
 
-                let tileComp = field[i][j].getComponent("TileBase");
+                let tileComp = field[i][j].getComponent(TileBase);
                 if(!tileComp.isEmptyTile()) {
                     return empty;
                 }
@@ -82,7 +184,7 @@ export class Centraitor extends Component {
                     return empty;
                 }
 
-                let tileComp = field[i][j].getComponent("TileBase");
+                let tileComp = field[i][j].getComponent(TileBase);
                 if(!tileComp.isEmptyTile()) {
                     return empty;
                 }
@@ -103,7 +205,7 @@ export class Centraitor extends Component {
                     return empty;
                 }
 
-                let tileComp = field[i][j].getComponent("TileBase");
+                let tileComp = field[i][j].getComponent(TileBase);
                 if(!tileComp.isEmptyTile()) {
                     return empty;
                 }
@@ -124,7 +226,7 @@ export class Centraitor extends Component {
                     return empty;
                 }
 
-                let tileComp = field[i][j].getComponent("TileBase");
+                let tileComp = field[i][j].getComponent(TileBase);
                 if(!tileComp.isEmptyTile()) {
                     return empty;
                 }

@@ -1,25 +1,24 @@
 declare const gamepush: any;
 
-import { _decorator, Component, Node, Vec2, sys } from 'cc';
-import { UserData } from './UserData';
-import {
-	GameData,
-	LevelData,
-	LevelProgressData,
-	SpecialTileData,
-	SpecialTileStateData,
-} from './GameData';
+import { _decorator, Component, Node, sys, Vec2 } from 'cc';
 import { SpecTileBase } from '../game/spec_tiles/SpecTileBase';
+import {
+    LevelData,
+    LevelProgressData,
+    SpecialTileData,
+    SpecialTileStateData
+} from './GameData';
 import { Statistics } from './Statistics';
+import { UserData } from './UserData';
 
+import { Chest } from '../game/Chest';
 import { Field } from '../game/Field';
 import { Level } from '../game/Level';
 import { TileBase } from '../game/TileBase';
-import { Chest } from '../game/Chest';
 
+import { ButlersGift } from '../game/boosters/ButlersGift';
 import { MovesShop } from '../game/boosters/MovesShop';
 import { StartBonuses } from '../game/boosters/StartBonuses';
-import { ButlersGift } from '../game/boosters/ButlersGift';
 
 import { EventBase } from '../game/events/EventBase';
 import { StatusBase } from '../game/statuses/StatusBase';
@@ -256,6 +255,9 @@ export class SaveData extends Component {
 		let levelComp = this.level.getComponent(Level);
 		let movesShopComp = this.movesShop.getComponent(MovesShop);
 
+        levelState.width = fieldComp.getNumCols();
+        levelState.height = fieldComp.getNumRows();
+
 		levelState.emptyTiles = this.getEmptyTilesData(fieldComp.getTilesArray());
 		levelState.specialTiles = this.getTilesData(fieldComp.getTilesArray());
 		levelState.statuses = this.getStatusData(fieldComp.getStatusArray());
@@ -270,13 +272,15 @@ export class SaveData extends Component {
 		);
 
 		levelState.startPool = fieldComp.getStartSpawnPool();
-		levelState.spawnPools = fieldComp.getSpawnPools();
-		levelState.rocketPreset = fieldComp.getRocketPreset();
-		levelState.dynamiteGoals = fieldComp.getDynamiteGoals();
-		levelState.cosmorocketGoals = fieldComp.getCosmorocketGoals();
+        levelState.spawnPools = fieldComp.getSpawnPools();
+        levelState.refillPools = fieldComp.getRemainingRefillPools();
+        levelState.dynamicSpawn = fieldComp.getDynamicSpawnData();
+        levelState.rocketPreset = fieldComp.getRocketPreset();
+        levelState.dynamiteGoals = fieldComp.getDynamiteGoals();
+        levelState.cosmorocketGoals = fieldComp.getCosmorocketGoals();
 
-		levelState.goals = levelComp.getGoals();
-		levelState.movesCount = levelComp.getMoves();
+        levelState.goals = levelComp.getGoals();
+        levelState.movesCount = levelComp.getMoves();
 		levelState.difficulty = levelComp.getDifficulty();
 		levelState.movesShopStage = movesShopComp.getCurrentStage();
 

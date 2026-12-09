@@ -29,6 +29,10 @@ import { TileCollectSkin } from '../ui/effects/TileCollectFx';
 import { TileCollectFxManager } from '../ui/effects/TileCollectFxManager';
 import { AssetsLoader } from '../utils/AssetsLoader';
 import { AudioController } from '../utils/AudioController';
+import type { DynamicSpawnData } from './DynamicSpawnController';
+import { DynamicSpawnController } from './DynamicSpawnController';
+import { resolveLevelGroups } from './LevelGroupResolver';
+import { LevelSpawnController } from './LevelSpawnController';
 import { TileBase } from './TileBase';
 import { Bomb } from './bonus_tiles/Bomb';
 import { BonusTileBase } from './bonus_tiles/BonusTileBase';
@@ -40,6 +44,8 @@ import { StartBonuses } from './boosters/StartBonuses';
 import { SpecTileBase } from './spec_tiles/SpecTileBase';
 import { StatusBase } from './statuses/StatusBase';
 const { ccclass, property } = _decorator;
+
+const USE_EXPERIMENTAL_DYNAMIC_SPAWN = true;
 
 export interface WinRocketLineRequest {
     row: number;
@@ -98,6 +104,9 @@ export class Field extends Component {
 	private availableColors: string[] = [];
 	private startPool: string[] = [];
 	private spawnPools: string[][] = [];
+    private readonly levelSpawnController = new LevelSpawnController();
+    private readonly dynamicSpawnController = new DynamicSpawnController();
+    private dynamicSpawnReady = false;
 
 	private fallTime: number = 0.02; //0.3
 	private swapTime: number = 0.15;
@@ -152,6 +161,50 @@ export class Field extends Component {
 	private isTutorialActive: boolean = false;
 	private tutorialKey: string = '';
 	private tutorialTiles: SpecialTileData[] = [];
+
+    private testMetrics = this.createTestMetrics();
+
+    private createTestMetrics() {
+        return {
+            playerMoves: 0,
+            movesAfterLastAction: 0,
+
+            bonuses: {
+                rockets: 0,
+                bombs: 0,
+                discoballs: 0
+            },
+
+            reserveInitial: [] as number[],
+            reserveConsumed: 0,
+
+            dynamicConfigPresent: false,
+            dynamicChecks: 0,
+            dynamicRuleMatches: 0,
+            dynamicRejected: 0,
+            dynamicPicks: 0,
+
+            dynamicRules: {} as Record<string, number>
+        };
+    }
+
+    public getDynamicTestMode(): boolean {
+        return USE_EXPERIMENTAL_DYNAMIC_SPAWN;
+    }
+
+    getTestMetrics() {
+        return JSON.parse(JSON.stringify({
+            ...this.testMetrics,
+        dynamicRuntime: this.dynamicSpawnController.getRuntime(),
+        dynamicCheckpoints: this.dynamicCheckpointLog,
+
+            dynamicEnabled: this.getDynamicTestMode(),
+
+            reserveRemaining: this
+                .getRemainingRefillPools()
+                .map(pool => pool.length)
+        }));
+    }
 
 	onLoad() {
 		this.isAssetsLoaded = false;
@@ -387,12 +440,80 @@ export class Field extends Component {
         return fallbackColors[index];
     }
 
+    private applyBoardDimensions(level: LevelData): void {
+        console.log(
+            '[BOARD SIZE] RECEIVED',
+            JSON.stringify({
+                id: level.id,
+                width: level.width,
+                height: level.height
+            })
+        );
+
+        this.numCols = level.width ?? 9;
+        this.numRows = level.height ?? 9;
+
+        this.tileArray = Array.from(
+            { length: this.numRows },
+            () => Array<Node>(this.numCols).fill(null)
+        );
+
+        this.statusArray = Array.from(
+            { length: this.numRows },
+            () => Array<Node>(this.numCols).fill(null)
+        );
+
+        console.log('[BOARD SIZE] Initialized', {
+            levelId: level.id,
+            width: this.numCols,
+            height: this.numRows,
+            tilesRows: this.tileArray.length,
+            tilesCols: this.tileArray[0]?.length,
+            statusesRows: this.statusArray.length,
+            statusesCols: this.statusArray[0]?.length
+        });
+    }
+
 	spawnInitialBoard(level: LevelData) {
 		if (level === null || level === undefined) {
 			return;
 		}
 
         level = LevelIdTranslator.translateLevel(level);
+
+        const hasGroups = level.generationGroups != null;
+
+        if (hasGroups) {
+            console.log(
+                '[LEVEL GROUPS] Template',
+                JSON.stringify({
+                    id: level.id,
+                    groups: level.generationGroups,
+                    refillPools: level.refillPools
+                })
+            );
+        }
+
+        level = resolveLevelGroups(level);
+
+        if (hasGroups) {
+            console.log(
+                '[LEVEL GROUPS] Resolved',
+                JSON.stringify({
+                    id: level.id,
+                    refillPools: level.refillPools,
+                    fixedColors: level.specialTiles.filter(tile =>
+                        [
+                            'red',
+                            'blue',
+                            'green',
+                            'yellow',
+                            'purple'
+                        ].includes(tile.id)
+                    )
+                })
+            );
+        }
 
 		if (!this.isAssetsLoaded) {
 			this.savedLevelData = level;
@@ -408,6 +529,20 @@ export class Field extends Component {
 		this.setSuperDiscoballMode(UserData.instance.getIsSuperDiscoballActive());
 
 		this.isLevelComplete = false;
+        this.dynamicSpawnReady = false;
+        this.dynamicPending = null;
+        this.dynamicCandidate = null;
+        this.dynamicCheckpointLog = [];
+        this.clearBoard();
+
+        this.applyBoardDimensions(level);
+        this.dynamicSpawnController.init(level.dynamicSpawn ?? null, level.movesCount);
+
+        this.testMetrics = this.createTestMetrics();
+
+        this.testMetrics.movesAfterLastAction = level.movesCount;
+
+        this.testMetrics.dynamicConfigPresent = level.dynamicSpawn != null;
 
 		if (level.startPool !== null && level.startPool !== undefined) {
 			this.startPool = this.removeOrangeFromPool(level.startPool);
@@ -486,13 +621,24 @@ export class Field extends Component {
 			this.setDefaultCosmorocketGoals();
 		}
 
-		this.clearBoard();
+        this.levelSpawnController.init(
+            level.refillPools ?? []
+        );
 
-		for (let row = 0; row < this.numRows; row++) {
-			for (let col = 0; col < this.numCols; col++) {
-				this.spawnCommonTile(row, col, 'start');
-			}
-		}
+        this.testMetrics.reserveInitial = this.levelSpawnController.getSnapshot().map(pool => pool.length);
+
+        if(this.levelSpawnController.hasAnyReserve()) {
+            console.log('[REFILL POOL] Initialized', {
+                levelId: level.id,
+                pools: this.levelSpawnController.getSnapshot()
+            });
+        }
+
+        for (let row = 0; row < this.numRows; row++) {
+            for (let col = 0; col < this.numCols; col++) {
+                this.spawnCommonTile(row, col, 'start');
+            }
+        }
 
 		if (level.emptyTiles) {
 			for (let i = 0; i < level.emptyTiles.length; i++) {
@@ -585,13 +731,33 @@ export class Field extends Component {
 			}
 		}
 
-		this.spawnNewTiles(true, false);
+        const immediateStrengthTiles = new Set([
+            'box', 'box_triple', 'box_red', 'box_blue',
+            'box_green', 'box_yellow', 'box_purple', 'box_iron'
+        ]);
 
-		if (level.specsState) {
-			this.scheduleOnce(() => {
-				this.restoreSpecTilesState(level.specsState);
-			}, this.fallTime);
-		}
+        const deferredSpecsState = (level.specsState ?? []).filter(state => {
+
+            const tile = this.tileArray[state.row]?.[state.col];
+
+            const tileComp = tile?.getComponent(SpecTileBase);
+
+            if (!tileComp || !immediateStrengthTiles.has(tileComp.getTileType())) {
+                return true;
+            }
+
+            this.restoreSpecTilesState([state]);
+
+            return false;
+        });
+
+        this.spawnNewTiles(true, false);
+
+        if (deferredSpecsState.length > 0) {
+            this.scheduleOnce(() => {
+                this.restoreSpecTilesState(deferredSpecsState);
+            }, this.fallTime);
+        }
 
 		if (level.statusesState) {
 			this.scheduleOnce(() => {
@@ -600,6 +766,7 @@ export class Field extends Component {
 		}
 
 		this.node.emit('level_init', level);
+        this.dynamicSpawnReady = true;
 		this.node.emit('centrate', this.tileArray);
 
 		if (level.tutorial) {
@@ -756,9 +923,298 @@ export class Field extends Component {
 		}
 	}
 
+    private spawnRefillTile(
+        row: number,
+        col: number
+    ): void {
+
+        if(this.isLevelComplete) {
+            this.spawnCommonTile(row, col, 'random');
+            return;
+        }
+
+        const reservedId =
+            this.levelSpawnController.peekNext(col);
+
+        if(reservedId === null) {
+            this.spawnCommonTile(row, col, 'random');
+            return;
+        }
+
+        const isCommonTile =
+            this.availableColors.includes(reservedId);
+
+        const isBonusTile = [
+            'bomb',
+            'rocket_horizontal',
+            'rocket_vertical',
+            'discoball'
+        ].includes(reservedId);
+
+        const isSupportedSpecialTile = [
+            'crystalball',
+            'crystalball_blue',
+            'crystalball_red',
+            'crystalball_green',
+            'crystalball_yellow',
+            'crystalball_purple',
+            'gargoyle',
+            'lamp',
+            'hive',
+            'pumpkin'
+        ].includes(reservedId);
+
+        if(
+            !isCommonTile &&
+            !isBonusTile &&
+            !isSupportedSpecialTile
+        ) {
+            console.warn('[REFILL POOL] Unsupported tile', {
+                row,
+                col,
+                reservedId
+            });
+
+            this.spawnCommonTile(row, col, 'random');
+
+            return;
+        }
+
+        if(isSupportedSpecialTile) {
+
+            const prefabData = this.specialPrefabs.find(
+                item => item.id === reservedId
+            );
+
+            if(
+                !prefabData?.prefab ||
+                !isValid(prefabData.prefab, true)
+            ) {
+                console.error('[REFILL POOL] Missing prefab', {
+                    row,
+                    col,
+                    reservedId
+                });
+
+                this.spawnCommonTile(row, col, 'random');
+
+                return;
+            }
+        }
+
+        const previousTile = this.tileArray[row][col];
+
+        this.spawnCommonTile(row, col, reservedId);
+
+        const spawnedTile = this.tileArray[row][col];
+
+        const tileComponent =
+            spawnedTile?.getComponent(TileBase);
+
+        const actualTileId = tileComponent?.getTileType();
+
+        const isExpectedTile =
+            reservedId === 'discoball'
+                ? actualTileId === 'multi' ||
+                actualTileId === 'super'
+                : actualTileId === reservedId;
+
+        if(
+            spawnedTile &&
+            spawnedTile !== previousTile &&
+            isValid(spawnedTile, true) &&
+            isExpectedTile
+        ) {
+
+            const consumed =
+                this.levelSpawnController.consumeNext(
+                    col,
+                    reservedId
+                );
+
+            if(consumed) {this.testMetrics.reserveConsumed++;}
+
+            console.log('[REFILL POOL] Spawn', {
+                row,
+                col,
+                tileId: reservedId,
+                consumed,
+                remaining:
+                    this.levelSpawnController.getRemainingCount(col)
+            });
+
+            return;
+        }
+
+        console.error('[REFILL POOL] Spawn failed', {
+            row,
+            col,
+            reservedId
+        });
+
+        if(
+            !spawnedTile ||
+            spawnedTile === previousTile ||
+            !isValid(spawnedTile, true)
+        ) {
+            this.spawnCommonTile(row, col, 'random');
+        }
+    }
+
+    // v1.1 local experiment. All measurements are taken from the logical board.
+    private dynamicPending: any = null;
+    private dynamicCandidate: any = null;
+    private dynamicCheckpointLog: any[] = [];
+
+    private dynamicBoardSnapshot() {
+        const colorCounts: Record<string, number> = {};
+        const specials = new Set<Node>();
+        const solid = new Set<Node>();
+        const seen = new Set<Node>();
+        const obstacles = new Map<string, number[]>();
+        const statuses = new Map<string, number>();
+        const colors = ['yellow', 'red', 'blue', 'green', 'purple'];
+        for (const row of this.tileArray) {
+            for (const tile of row) {
+                if (!isValid(tile, true) || seen.has(tile)) continue;
+                seen.add(tile);
+                const comp = tile.getComponent(TileBase);
+                if (!comp) continue;
+                const id = comp.getTileType();
+                // Count colored discoballs as special, not as ordinary colors.
+                if (comp.isBonusTile()) {
+                    if (!comp.isTileActivated()) specials.add(tile);
+                } else if (comp.isCommonTile() && colors.includes(id)) {
+                    solid.add(tile);
+                    colorCounts[id] = (colorCounts[id] ?? 0) + 1;
+                }
+                const spec = tile.getComponent(SpecTileBase);
+                if (spec && comp.isSpecialTile()) {
+                    obstacles.set(tile.uuid, [spec.getStrength(), spec.getStrengthRed(),
+                        spec.getStrengthBlue(), spec.getStrengthGreen(),
+                        spec.getStrengthYellow(), spec.getStrengthPurple()]);
+                }
+            }
+        }
+        for (const row of this.statusArray) {
+            for (const status of row) {
+                if (!isValid(status, true)) continue;
+                const comp = status.getComponent(StatusBase);
+                if (comp) statuses.set(status.uuid, comp.getCustomParameter());
+            }
+        }
+        const levelComp = this.level?.getComponent('Level') as any;
+        const goals: {id:string;count:number}[] = (levelComp?.getGoals() ?? [])
+            .map((g: GoalData) => ({id:g.id,count:g.count}));
+        return { colorCounts, solidCount: solid.size, specialCount: specials.size,
+            goals, obstacles, statuses };
+    }
+
+    private dynamicUseful(before: ReturnType<Field['dynamicBoardSnapshot']>,
+        after: ReturnType<Field['dynamicBoardSnapshot']>): boolean {
+        if (before.goals.some(g => {
+            const current = after.goals.find(x => x.id === g.id);
+            return g.count > 0 && !!current && current.count < g.count;
+        })) return true;
+        for (const [id, hp] of before.obstacles) {
+            const next = after.obstacles.get(id);
+            if (!next || hp.some((n, i) => n > next[i])) return true;
+        }
+        for (const [id, hp] of before.statuses) {
+            const next = after.statuses.get(id);
+            if (next === undefined || next < hp) return true;
+        }
+        return false;
+    }
+
+    private dynamicAdvance(move: number, snapshot: ReturnType<Field['dynamicBoardSnapshot']>, useful: boolean) {
+        const result = this.dynamicSpawnController.advance({
+            movesPerformed: move, goals: snapshot.goals,
+            colorCounts: snapshot.colorCounts, solidCount: snapshot.solidCount,
+            specialCount: snapshot.specialCount
+        }, useful);
+        if (!result?.checkpoint) return;
+        const entry = {
+            move, solid: snapshot.solidCount, special: snapshot.specialCount,
+            useless: this.dynamicSpawnController.getRuntime().uselessMoveCount,
+            goals: snapshot.goals, colorCounts: snapshot.colorCounts,
+            relativeMove: result.rule?.moveCount ?? null,
+            priority: result.rule?.priority ?? null,
+            targets: result.rule?.targets ?? [],
+            action: result.rule ? 'apply' : 'reset'
+        };
+        this.dynamicCheckpointLog.push(entry);
+        console.log('[DYNAMIC SPAWN] Checkpoint', JSON.stringify(entry));
+    }
+
+    private dynamicBeginClick(tile: TileBase) {
+        if (!this.getDynamicTestMode() || !this.dynamicSpawnReady ||
+            !this.dynamicSpawnController.isEnabled()) return;
+        const before = this.dynamicBoardSnapshot();
+        if (this.dynamicSpawnController.getRuntime().lastMove === -1) {
+            this.dynamicAdvance(0, before, true);
+        }
+        this.dynamicCandidate = {before, useful: tile.isBonusTile()};
+    }
+
+    private dynamicFinishClick(accepted: boolean) {
+        const candidate = this.dynamicCandidate;
+        this.dynamicCandidate = null;
+        if (!candidate || !accepted) return;
+        if (this.dynamicPending) {
+            this.dynamicPending = null;
+            this.dynamicSpawnController.disable();
+            console.warn('[DYNAMIC SPAWN] Disabled: overlapping accepted moves');
+            return;
+        }
+        this.dynamicPending = candidate;
+    }
+
+    private dynamicSettle() {
+        if (!this.getDynamicTestMode() || !this.dynamicSpawnReady ||
+            !this.dynamicSpawnController.isEnabled() || this.isLevelComplete ||
+            this.isSpawnScheduled || this.isBonusPoolActivated || this.bonusPool.length > 0 ||
+            this.activeDiscoballSequences.size > 0 || this.dynamicCandidate) return;
+        const last = this.dynamicSpawnController.getRuntime().lastMove;
+        if (last !== -1 && !this.dynamicPending) return;
+        const after = this.dynamicBoardSnapshot();
+        if (last === -1) {
+            this.dynamicAdvance(0, after, true);
+        } else {
+            const pending = this.dynamicPending;
+            this.dynamicPending = null;
+            this.dynamicAdvance(last + 1, after,
+                pending.useful || this.dynamicUseful(pending.before, after));
+        }
+    }
+
+    private pickExperimentalDynamicTile(col: number, pool: string[]): string | null {
+        if (!this.getDynamicTestMode() || !this.dynamicSpawnReady || this.isLevelComplete ||
+            !this.spawnPools[col]?.length || !this.dynamicSpawnController.isEnabled()) return null;
+        this.testMetrics.dynamicChecks++;
+        const rule = this.dynamicSpawnController.getActiveRule();
+        if (!rule) return null;
+        this.testMetrics.dynamicRuleMatches++;
+        const picked = this.dynamicSpawnController.pick(col, pool);
+        if (picked === null) {
+            this.testMetrics.dynamicRejected++;
+            return null;
+        }
+        this.testMetrics.dynamicPicks++;
+        const ruleKey = `${rule.moveCount}:${rule.priority}`;
+        this.testMetrics.dynamicRules[ruleKey] = (this.testMetrics.dynamicRules[ruleKey] ?? 0) + 1;
+        return picked;
+    }
+
+    getDynamicSpawnData(): DynamicSpawnData | null {
+        return this.dynamicSpawnController.getSnapshot(
+            !this.getDynamicTestMode() ||
+            !!this.dynamicPending ||
+            !!this.dynamicCandidate
+        );
+    }
 
     spawnCommonTile(row: number, col: number, tType: string): Node {
-
         let tileType = tType;
 
         if(tType === 'start' || tType === 'random') {
@@ -776,7 +1232,10 @@ export class Field extends Component {
                 return null;
             }
 
-            tileType = validPool[ Math.floor(Math.random() * validPool.length) ];
+            const dynamicTile = tType === 'random'
+                ? this.pickExperimentalDynamicTile(col, validPool)
+                : null;
+            tileType = dynamicTile ?? validPool[ Math.floor(Math.random() * validPool.length) ];
         }
 
         if(!this.availableColors.includes(tileType)) {
@@ -833,13 +1292,23 @@ export class Field extends Component {
             );
 
             if(spawnedTile) {
+                // Initial board subscribes all tiles after its geometry is complete.
+                // Dynamic gargoyles must resolve their own bottom row before in-action effects.
+                if(tType !== 'start' && tileType === 'gargoyle') {
+                    spawnedTile.getComponent(TileBase)?.subscribeOnFieldEvents(this.node);
+                }
+
                 let goalType = tileType;
 
-            if(this.isColoredType(tileType)) {
-                goalType = LevelIdTranslator.getColoredGoalIdForTile(
-                    tileType
-                );
-            }
+                if(tileType === 'crystalball') {
+                    goalType = 'balloon';
+                }
+
+                if(this.isColoredType(tileType)) {
+                    goalType = LevelIdTranslator.getColoredGoalIdForTile(
+                        tileType
+                    );
+                }
 
                 this.node.emit('goal_check', goalType, this.countAllTilesByType(tileType));
             }
@@ -872,6 +1341,10 @@ export class Field extends Component {
         const tileComponent = tileNode.getComponent("Bomb");
         const spawnedTile = this.initTile(tileComponent, row, col, "bomb");
 
+        if(spawnedTile?.isValid && this.dynamicSpawnReady && !this.isLevelComplete) {
+            this.testMetrics.bonuses.bombs++;
+        }
+
         return spawnedTile;
     }
 
@@ -883,6 +1356,10 @@ export class Field extends Component {
 
         const tileComponent = tileNode.getComponent("Rocket");
         const spawnedTile = this.initTile(tileComponent, row, col, tileType);
+
+        if(spawnedTile?.isValid && this.dynamicSpawnReady && !this.isLevelComplete) {
+            this.testMetrics.bonuses.rockets++;
+        }
 
         return spawnedTile;
     }
@@ -911,6 +1388,10 @@ export class Field extends Component {
 
         const tileType = useSuper ? 'super' : 'multi';
         const spawnedTile = this.initTile(tileComponent, row, col, tileType);
+
+        if(spawnedTile?.isValid && this.dynamicSpawnReady && !this.isLevelComplete) {
+            this.testMetrics.bonuses.discoballs++;
+        }
 
         return spawnedTile;
     }
@@ -2280,6 +2761,10 @@ export class Field extends Component {
             return false;
         }
 
+        if(this.dynamicCandidate && isCommon && matches.length >= 5) {
+            this.dynamicCandidate.useful = true;
+        }
+
 		if (isComboBonus && (choosenType === 'multi' || choosenType === 'super')) {
 			this.bonusPool.push(tile);
 		}
@@ -2735,37 +3220,69 @@ export class Field extends Component {
 
         this.node.emit('refresh', this.tileArray, this.statusArray);
 
-		for (let col = 0; col < this.numCols; col++) {
-			let shouldSpawnNewTile = true;
+        for(let col = 0; col < this.numCols; col++) {
 
-			for (let row = this.numRows - 1; row >= 0; row--) {
-				const tile = this.tileArray[row][col];
-				if (tile !== null) {
-					const tileComponent = tile.getComponent(TileBase);
+            let shouldSpawnNewTile = true;
 
-					if (tileComponent.getTileType() === '') {
-						this.spawnCommonTile(row, col, 'random');
-						break;
-					}
+            const useRefillPool =
+                !this.isLevelComplete &&
+                this.levelSpawnController.hasReserve(col);
 
-					if (
-						!tileComponent.isTileShifts() ||
-						tileComponent.getRow() !== row ||
-						!this.isFallMovementAvailable(
-							tileComponent.getRow(),
-							tileComponent.getCol(),
-						) ||
-						this.bonusPool.includes(tile)
-					) {
-						shouldSpawnNewTile = false;
-						break;
-					}
-				}
-				if (tile === null && shouldSpawnNewTile) {
-					this.spawnCommonTile(row, col, 'random');
-				}
-			}
-		}
+            const refillRows: number[] = [];
+
+            for(let row = this.numRows - 1; row >= 0; row--) {
+
+                const tile = this.tileArray[row][col];
+
+                if(tile !== null) {
+
+                    const tileComponent =
+                        tile.getComponent(TileBase);
+
+                    if(tileComponent.getTileType() === '') {
+
+                        if(useRefillPool) {
+                            refillRows.push(row);
+                        } else {
+                            this.spawnCommonTile(row, col, 'random');
+                        }
+
+                        break;
+                    }
+
+                    if(
+                        !tileComponent.isTileShifts() ||
+                        tileComponent.getRow() !== row ||
+                        !this.isFallMovementAvailable(
+                            tileComponent.getRow(),
+                            tileComponent.getCol()
+                        ) ||
+                        this.bonusPool.includes(tile)
+                    ) {
+                        shouldSpawnNewTile = false;
+                        break;
+                    }
+                }
+
+                if(tile === null && shouldSpawnNewTile) {
+
+                    if(useRefillPool) {
+                        refillRows.push(row);
+                    } else {
+                        this.spawnCommonTile(row, col, 'random');
+                    }
+                }
+            }
+
+            if(useRefillPool) {
+
+                refillRows.sort((a, b) => a - b);
+
+                for(const row of refillRows) {
+                    this.spawnRefillTile(row, col);
+                }
+            }
+        }
 
 		this.tryToSpawnStartBonuses();
 		this.tryToSpawnButlerBonuses();
@@ -2782,9 +3299,9 @@ export class Field extends Component {
 							const tileComponent = tile.getComponent(TileBase);
 
 							if (tileComponent.getTileType() === '') {
-								this.spawnCommonTile(row, col, 'random');
-								break;
-							}
+                                this.spawnRefillTile(row, col);
+                                break;
+                            }
 						} catch (error) {
 							console.log('Error in Schedule: ' + error);
 
@@ -3498,10 +4015,17 @@ export class Field extends Component {
         }
 
 
-		let isMatchesFound = this.findAndDestroyMatches(tile, true);
+		this.dynamicBeginClick(tileComponent);
+        let isMatchesFound = this.findAndDestroyMatches(tile, true);
+        this.dynamicFinishClick(isMatchesFound);
 
 		if (isMatchesFound) {
-			this.node.emit('move');
+            this.node.emit('move');
+
+            this.testMetrics.playerMoves++;
+
+            const levelComp = this.level?.getComponent('Level') as any;
+            if(levelComp) { this.testMetrics.movesAfterLastAction = levelComp.getMoves(); }
 
 			if (tileComponent.isCommonTile()) {
 				AudioController.instance.playTilesDestroy();
@@ -3603,6 +4127,8 @@ export class Field extends Component {
 
         const levelComp = this.level ? this.level.getComponent('Level') as any : null;
         const hasMovesRemaining = !levelComp || levelComp.getMoves() > 0;
+
+        this.dynamicSettle();
 
         if(!hasMovesRemaining) {
             this.isClickAvailable = false;
@@ -4155,6 +4681,10 @@ export class Field extends Component {
 	getSpawnPools(): string[][] {
 		return this.spawnPools;
 	}
+
+    getRemainingRefillPools(): string[][] {
+        return this.levelSpawnController.getSnapshot();
+    }
 
 	getRocketPreset(): string {
 		return this.rocketPreset;
