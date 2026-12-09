@@ -16,6 +16,9 @@ export class Jars extends BigTileBase {
     @property(sp.Skeleton)
     boxSpine: sp.Skeleton = null;
 
+    @property
+    jarRowSpacing: number = 0.15;
+
     private readonly jarDestroySpeed: number = 1.6;
     private readonly jarDestroyDuration: number = 0.8667 / this.jarDestroySpeed;
 
@@ -29,27 +32,100 @@ export class Jars extends BigTileBase {
 
     private readonly stainTweenDuration: number = 0.45;
 
+    private readonly stainPlacementAttempts: number = 8;
+    private readonly stainBlockedRadius: number = 42;
+
     private isBoxDestroying: boolean = false;
 
     private jarBasePositions: Vec3[] = [];
     private jarBaseScales: Vec3[] = [];
 
+    private isStainBlockedByAliveJar(targetPosition: Vec3, ignoreIndex: number): boolean {
+        for(let i = 0; i < this.strength; i++) {
+            if(i === ignoreIndex) continue;
+
+            const skeleton = this.hps_anim[i];
+            const basePosition = this.jarBasePositions[i];
+
+            if(!skeleton?.node?.isValid || !skeleton.node.active || !basePosition) continue;
+
+            const distance = Vec3.distance(targetPosition, basePosition);
+
+            if(distance < this.stainBlockedRadius) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private getSafeStainTransform(index: number): { position: Vec3, scale: Vec3 } | null {
+        const basePosition = this.jarBasePositions[index];
+        const baseScale = this.jarBaseScales[index];
+
+        if(!basePosition || !baseScale) return null;
+
+        for(let attempt = 0; attempt < this.stainPlacementAttempts; attempt++) {
+            const offsetX = this.getRandomStainOffset();
+            const offsetY = this.getRandomStainOffset();
+            const randomScale = this.getRandomStainScale();
+
+            const targetPosition = new Vec3(
+                basePosition.x + offsetX,
+                basePosition.y + offsetY,
+                basePosition.z
+            );
+
+            if(this.isStainBlockedByAliveJar(targetPosition, index)) {
+                continue;
+            }
+
+            const targetScale = new Vec3(
+                baseScale.x * randomScale,
+                baseScale.y * randomScale,
+                baseScale.z
+            );
+
+            return {
+                position: targetPosition,
+                scale: targetScale
+            };
+        }
+
+        return null;
+    }
 
     private cacheJarTransforms(): void {
+        const validJars = this.hps_anim.filter(
+            skeleton => skeleton?.node?.isValid
+        );
+
+        if(validJars.length === 0) return;
+
+        const bottomY = Math.min(
+            ...validJars.map(skeleton => skeleton.node.position.y)
+        );
+
         for(let i = 0; i < this.hps_anim.length; i++) {
             const skeleton = this.hps_anim[i];
+
             if(!skeleton?.node?.isValid) continue;
 
             if(!this.jarBasePositions[i]) {
-                this.jarBasePositions[i] = skeleton.node.position.clone();
+                const position = skeleton.node.position.clone();
+
+                position.y +=
+                    (position.y - bottomY) * this.jarRowSpacing;
+
+                this.jarBasePositions[i] = position;
             }
 
             if(!this.jarBaseScales[i]) {
-                this.jarBaseScales[i] = skeleton.node.scale.clone();
+                this.jarBaseScales[i] =
+                    skeleton.node.scale.clone();
             }
         }
     }
-
 
     private resetJarTransform(index: number): void {
         const skeleton = this.hps_anim[index];
@@ -80,42 +156,36 @@ export class Jars extends BigTileBase {
             Math.random() * (this.stainScaleMax - this.stainScaleMin);
     }
 
-
     private applyStainTransform(index: number): void {
         if(this.isBoxDestroying) return;
 
         const skeleton = this.hps_anim[index];
         if(!skeleton?.node?.isValid) return;
 
-        const basePosition = this.jarBasePositions[index];
-        const baseScale = this.jarBaseScales[index];
-
-        if(!basePosition || !baseScale) return;
-
-        const offsetX = this.getRandomStainOffset();
-        const offsetY = this.getRandomStainOffset();
-        const randomScale = this.getRandomStainScale();
-
-        const targetPosition = new Vec3(
-            basePosition.x + offsetX,
-            basePosition.y + offsetY,
-            basePosition.z
-        );
-
-        const targetScale = new Vec3(
-            baseScale.x * randomScale,
-            baseScale.y * randomScale,
-            baseScale.z
-        );
+        const transform = this.getSafeStainTransform(index);
 
         Tween.stopAllByTarget(skeleton.node);
+
+        if(!transform) {
+            skeleton.clearTracks();
+            skeleton.node.active = false;
+
+            console.log('[JARS STAIN SKIPPED]', {
+                index,
+                reason: 'blocked by alive jar'
+            });
+
+            return;
+        }
+
+        skeleton.node.setSiblingIndex(0);
 
         tween(skeleton.node)
             .to(
                 this.stainTweenDuration,
                 {
-                    position: targetPosition,
-                    scale: targetScale
+                    position: transform.position,
+                    scale: transform.scale
                 },
                 {
                     easing: 'sineOut'
@@ -125,12 +195,11 @@ export class Jars extends BigTileBase {
 
         console.log('[JARS STAIN TWEEN]', {
             index,
-            scale: randomScale.toFixed(2),
-            offsetX: offsetX.toFixed(1),
-            offsetY: offsetY.toFixed(1)
+            x: transform.position.x.toFixed(1),
+            y: transform.position.y.toFixed(1),
+            scale: transform.scale.x.toFixed(2)
         });
     }
-
 
     private initializeSpineVisuals(): void {
         if(this.tileType !== 'jars') return;
