@@ -98,6 +98,7 @@ export class Field extends Component {
 
     private activeDiscoballSequences: Set<Node> = new Set();
     private activeCoinCollects: Set<object> = new Set();
+    private activeOtterBubbleFlights: Set<object> = new Set();
     private shouldActivateBonusPoolAfterDiscoball: boolean = false;
     private discoballPendingBlockingInaction: boolean = false;
 
@@ -342,7 +343,7 @@ export class Field extends Component {
         isRespawn: boolean,
         isBlockingInactionEffect: boolean
     ): boolean {
-        if(this.activeCoinCollects.size === 0) return false;
+        if(this.activeCoinCollects.size === 0 && this.activeOtterBubbleFlights.size === 0) return false;
 
         this.pendingCoinSpawn = {
             isRespawn: isRespawn || (this.pendingCoinSpawn?.isRespawn ?? false),
@@ -363,6 +364,7 @@ export class Field extends Component {
         if(
             this.winSkipFinalized ||
             this.activeCoinCollects.size > 0 ||
+            this.activeOtterBubbleFlights.size > 0 ||
             this.activeDiscoballSequences.size > 0 ||
             this.isSpawnScheduled ||
             !this.pendingCoinSpawn
@@ -382,7 +384,9 @@ export class Field extends Component {
         this.unschedule(this.resumeCoinSpawn);
 
         this.activeCoinCollects.clear();
+        this.activeOtterBubbleFlights.clear();
         this.pendingCoinSpawn = null;
+        this.node.emit('otter_bubble_cancel_all');
     }
 
     private getTileCollectSkin(
@@ -1687,19 +1691,42 @@ export class Field extends Component {
 		tileNode.on('damage_all', (tileId) => {
 			this.setAllDamagedByType(tileId);
 		});
-		tileNode.on('status', (statusId) => {
-			let cleanTiles = this.getAllCleanTilesPositions();
-			if (cleanTiles.length > 0) {
-				const tileIndex = Math.floor(Math.random() * cleanTiles.length);
-				this.spawnStatus(
-					cleanTiles[tileIndex].x,
-					cleanTiles[tileIndex].y,
-					statusId,
-				);
+        tileNode.on('status', (statusId: string, sourceSpineNode?: Node) => {
+            const cleanTiles = this.getAllCleanTilesPositions();
+            if(cleanTiles.length === 0) {
+                if(tileType === 'otter') console.log('[OTTER] No eligible bubble cell');
+                return;
+            }
+            const position = cleanTiles[Math.floor(Math.random() * cleanTiles.length)];
+            const spawnedStatus = this.spawnStatus(position.x, position.y, statusId);
+            if(!isValid(spawnedStatus, true)) return;
 
-				this.node.emit('spawn', statusId);
-			}
-		});
+            if(tileType === 'otter' && statusId === 'bubble' &&
+                isValid(sourceSpineNode, true) && !this.winSkipFinalized) {
+                const token = {};
+                const onStarted = (): void => {
+                    this.activeOtterBubbleFlights.add(token);
+                };
+                const onFinished = (): void => {
+                    if(!this.activeOtterBubbleFlights.delete(token)) return;
+                    if(this.activeOtterBubbleFlights.size === 0 &&
+                        this.activeCoinCollects.size === 0 && this.pendingCoinSpawn) {
+                        this.unschedule(this.resumeCoinSpawn);
+                        this.scheduleOnce(this.resumeCoinSpawn, 0);
+                    }
+                };
+                const isTargetCurrent = (): boolean =>
+                    this.statusArray[position.x]?.[position.y] === spawnedStatus;
+                try {
+                    this.node.emit('otter_bubble_visual', sourceSpineNode, spawnedStatus,
+                        onStarted, onFinished, isTargetCurrent);
+                } catch(error) {
+                    onFinished();
+                    console.error('[OTTER BUBBLE] Dispatch failed:', error);
+                }
+            }
+            this.node.emit('spawn', statusId);
+        });
 		tileNode.on('status_static', (row, col, statusId) => {
 			if (this.checkPositionForStatus(row, col)) {
 				this.spawnStatus(row, col, statusId);
@@ -1762,7 +1789,7 @@ export class Field extends Component {
             const onCollectFinished = (): void => {
                 if(!this.activeCoinCollects.delete(token)) return;
 
-                if(this.activeCoinCollects.size === 0 && this.pendingCoinSpawn) {
+                if(this.activeCoinCollects.size === 0 && this.activeOtterBubbleFlights.size === 0 && this.pendingCoinSpawn) {
                     this.unschedule(this.resumeCoinSpawn);
                     this.scheduleOnce(this.resumeCoinSpawn, 0);
                 }

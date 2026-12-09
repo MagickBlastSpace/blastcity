@@ -37,7 +37,11 @@ export class UIEffectManager extends Component {
     @property([SpecialPrefabData])
     specialPrefabs: SpecialPrefabData[] = [];
 
+    private readonly otterBubbleFinishes: Set<() => void> = new Set();
+
     start(): void {
+        this.field.on('otter_bubble_visual', this.createOtterBubbleEffect, this);
+        this.field.on('otter_bubble_cancel_all', this.cancelAllOtterBubbleEffects, this);
         this.field.on('coin_reward', this.createEffectCoinReward, this);
         this.field.on('goal_effect', this.createSpecGoalEffect, this);
         this.field.on('goal_effect_positioned', this.createSpecGoalEffectPositioned, this);
@@ -48,8 +52,11 @@ export class UIEffectManager extends Component {
     }
 
     protected onDestroy(): void {
+        this.cancelAllOtterBubbleEffects();
         if(!this.field?.isValid) return;
 
+        this.field.off('otter_bubble_visual', this.createOtterBubbleEffect, this);
+        this.field.off('otter_bubble_cancel_all', this.cancelAllOtterBubbleEffects, this);
         this.field.off('coin_reward', this.createEffectCoinReward, this);
         this.field.off('goal_effect', this.createSpecGoalEffect, this);
         this.field.off('goal_effect_positioned', this.createSpecGoalEffectPositioned, this);
@@ -57,6 +64,170 @@ export class UIEffectManager extends Component {
         this.field.off('magic_hat_carrot_fly', this.createMagicHatCarrotEffect, this);
         this.field.off('egg_dragon_visual', this.createEggDragonEffect, this);
         this.field.off('coin_collect_visual', this.createBoardCoinEffect, this);
+    }
+
+    private cancelAllOtterBubbleEffects(): void {
+        for(const finish of Array.from(this.otterBubbleFinishes)) finish();
+    }
+
+    private createOtterBubbleEffect(
+        sourceNode: Node,
+        targetNode: Node,
+        onStarted: () => void,
+        onFinished: () => void,
+        isTargetCurrent: () => boolean
+    ): void {
+        if(!isValid(sourceNode, true) || !isValid(targetNode, true) ||
+            !isValid(this.effectsLayer, true) || !this.enabledInHierarchy) return;
+
+        const source = sourceNode.getComponent(sp.Skeleton);
+        const target = targetNode.getChildByName('BubbleSpine')?.getComponent(sp.Skeleton);
+        const layer = this.effectsLayer.getComponent(UITransform);
+        if(!source?.skeletonData || !target || !layer ||
+            !source.findAnimation('bubble')) return;
+
+        const launchDelay = 4 / 30;
+        const flightTime = 0.5;
+        const arcHeight = 50;
+        const targetWasEnabled = target.enabled;
+        let bubble: Node | null = null;
+        let tail: Node | null = null;
+        let finished = false;
+        let started = false;
+        let stopFlight = (): void => {};
+
+        const finish = (): void => {
+            if(finished) return;
+            finished = true;
+            this.otterBubbleFinishes.delete(finish);
+            this.unschedule(launch);
+            stopFlight();
+            if(isValid(targetNode, true)) targetNode.off(Node.EventType.NODE_DESTROYED, finish);
+            if(isValid(sourceNode, true)) sourceNode.off(Node.EventType.NODE_DESTROYED, finish);
+            if(isValid(target, true)) target.enabled = targetWasEnabled;
+            if(isValid(bubble, true)) {
+                bubble.off(Node.EventType.NODE_DESTROYED, finish);
+                bubble.destroy();
+            }
+            if(isValid(tail, true)) tail.destroy();
+            if(started) onFinished();
+        };
+
+        // A separate skeleton uses the same asset, not the otter's scripts or audio.
+        const createFx = (name: string, animation: string, speed: number): Node => {
+            const node = new Node(name);
+            node.layer = this.effectsLayer.layer;
+            this.effectsLayer.addChild(node);
+            try {
+                node.addComponent(UITransform);
+                const skeleton = node.addComponent(sp.Skeleton);
+                skeleton.skeletonData = source.skeletonData;
+                skeleton.premultipliedAlpha = source.premultipliedAlpha;
+                skeleton.timeScale = 1;
+                skeleton.setToSetupPose();
+                const entry = skeleton.setAnimation(0, animation, false);
+                if(!entry) throw new Error('Missing animation: ' + animation);
+                entry.timeScale = speed;
+                skeleton.updateAnimation(0);
+                return node;
+            } catch(error) {
+                node.destroy();
+                throw error;
+            }
+        };
+
+        const launch = (): void => {
+            if(finished) return;
+            if(!isValid(source, true) || !isValid(sourceNode, true) ||
+                !isValid(target, true) || !isValid(this.effectsLayer, true) ||
+                !isTargetCurrent()) {
+                finish();
+                return;
+            }
+            try {
+                const bone = source.findBone('bubble_2');
+                if(!bone || source.getCurrent(0)?.animation?.name !== 'activate') {
+                    finish();
+                    return;
+                }
+                const startWorld = Vec3.transformMat4(new Vec3(),
+                    new Vec3(bone.worldX + 2.16, bone.worldY + 0.5, 0), sourceNode.worldMatrix);
+                const startLocal = layer.convertToNodeSpaceAR(startWorld);
+                const sourceScale = sourceNode.worldScale.clone();
+                const targetScale = target.node.worldScale.clone();
+                const endLocal = layer.convertToNodeSpaceAR(target.node.worldPosition);
+
+                bubble = createFx('FlyingOtterBubble', 'bubble', 1);
+                bubble.once(Node.EventType.NODE_DESTROYED, finish);
+                bubble.setPosition(startLocal);
+                bubble.setWorldRotation(target.node.worldRotation);
+                bubble.setWorldScale(new Vec3(Math.abs(sourceScale.x) * 36 / 59,
+                    Math.abs(sourceScale.y) * 36 / 59, Math.abs(sourceScale.z)));
+                const startScale = bubble.scale.clone();
+                // The old Bubble and the new final bubble have the same trimmed artwork size.
+                bubble.setWorldScale(new Vec3(Math.abs(targetScale.x), Math.abs(targetScale.y),
+                    Math.abs(targetScale.z)));
+                const endScale = bubble.scale.clone();
+                bubble.setScale(startScale);
+
+                if(source.findAnimation('particle')) {
+                    tail = createFx('OtterBubbleParticle', 'particle', 1 / flightTime);
+                    tail.setPosition(startLocal);
+                    tail.setWorldScale(new Vec3(Math.abs(sourceScale.x), Math.abs(sourceScale.y),
+                        Math.abs(sourceScale.z)));
+                    bubble.setSiblingIndex(this.effectsLayer.children.length - 1);
+                }
+                // Hide the selected small bubble at handoff; other small bubbles remain.
+                source.setAttachment('bubble_2', '');
+                const flight = tween(bubble)
+                    .to(flightTime, { position: endLocal, scale: endScale }, {
+                        easing: 'linear',
+                        onUpdate: (_node, ratio) => {
+                            if(finished) return;
+                            if(!isValid(bubble, true) || !isValid(target, true) || !isTargetCurrent()) {
+                                finish();
+                                return;
+                            }
+                            const t = ratio ?? 0;
+                            // Re-read the destination for orientation/layout changes.
+                            const end = layer.convertToNodeSpaceAR(target.node.worldPosition);
+                            const dx = end.x - startLocal.x;
+                            const dy = end.y - startLocal.y;
+                            bubble.setPosition(startLocal.x + dx * t,
+                                startLocal.y + dy * t + Math.sin(Math.PI * t) * arcHeight,
+                                startLocal.z + (end.z - startLocal.z) * t);
+                            if(isValid(tail, true)) {
+                                tail.setPosition(bubble.position);
+                                tail.setRotationFromEuler(0, 0,
+                                    Math.atan2(dy + Math.PI * arcHeight * Math.cos(Math.PI * t), dx) * 180 / Math.PI);
+                            }
+                        }
+                    })
+                    .call(() => {
+                        console.log('[OTTER BUBBLE] Arrived');
+                        finish();
+                    });
+                stopFlight = () => flight.stop();
+                flight.start();
+                console.log('[OTTER BUBBLE] Started', { start: startLocal, target: endLocal });
+            } catch(error) {
+                console.error('[OTTER BUBBLE] Effect error:', error);
+                finish();
+            }
+        };
+
+        try {
+            this.otterBubbleFinishes.add(finish);
+            targetNode.once(Node.EventType.NODE_DESTROYED, finish);
+            sourceNode.once(Node.EventType.NODE_DESTROYED, finish);
+            target.enabled = false;
+            started = true;
+            onStarted();
+            this.scheduleOnce(launch, launchDelay);
+        } catch(error) {
+            console.error('[OTTER BUBBLE] Setup error:', error);
+            finish();
+        }
     }
 
     private createShellPearlEffect(sourceNode: Node): void {

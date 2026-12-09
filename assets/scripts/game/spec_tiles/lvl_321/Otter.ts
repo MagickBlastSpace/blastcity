@@ -16,6 +16,8 @@ export class Otter extends SpecTileBase {
     icon: Sprite = null;
 
     private isInactive: boolean = false;
+    private isOtterActivationPlaying = false;
+    private otterActivationVersion = 0;
 
     protected goalCount: number = 0;
 
@@ -133,7 +135,7 @@ export class Otter extends SpecTileBase {
 
 
     isGroupedTile(): boolean {
-        return true;
+        return !this.isOtter();
     }
 
     subscribeOnFieldEvents(field: Node) {
@@ -149,7 +151,9 @@ export class Otter extends SpecTileBase {
 
         this.destroyTileCallback = (tileType) => {
             if(tileType === "bubble") {
-                this.goalCount--;
+                this.goalCount = this.isOtter()
+                    ? Math.max(0, this.goalCount - 1)
+                    : this.goalCount - 1;
 
                 if(this.goalCount <= 0) {
                     this.setInactiveState();
@@ -191,6 +195,8 @@ export class Otter extends SpecTileBase {
 
         this.isInactive = false;
         this.isGenerate = false;
+        this.isOtterActivationPlaying = false;
+        this.otterActivationVersion++;
         this.goalCount = 0;
 
         this.node.off(Node.EventType.TOUCH_END, this.onOtterTouched, this);
@@ -227,34 +233,59 @@ export class Otter extends SpecTileBase {
     }
 
     getDamage(damageType: string) {
-        if (this.isTileDamaged() || this.isInactive || this.goalCount <= 0) {
-            return;
-        }
+        if(this.isTileDamaged() || this.isInactive || this.goalCount <= 0) return;
 
         this.setAsDamaged();
         this.isGenerate = true;
 
-        if (this.isOtter()) {
-            const skeleton = this.getOtterSpine();
-
-            if (skeleton) {
-                skeleton.node.active = true;
-
-                skeleton.setAnimation(0, 'activate', false);
-                skeleton.addAnimation(0, 'idle_active', true, 0);
-            }
+        if(this.isOtter()) {
+            console.log('[OTTER HIT]', { row: this.row, col: this.col, goalCount: this.goalCount });
         } else {
             this.playAdditionalAnimation(null, 'activation', this.icon.node);
         }
     }
 
+    private playOtterActivation(): void {
+        const skeleton = this.getOtterSpine();
+        const version = ++this.otterActivationVersion;
+        this.isOtterActivationPlaying = false;
+        if(!skeleton?.skeletonData || !skeleton.findAnimation('activate')) return;
+
+        skeleton.node.active = true;
+        skeleton.enabled = true;
+        skeleton.timeScale = 1;
+        skeleton.clearTracks();
+        skeleton.setToSetupPose();
+        const track = skeleton.setAnimation(0, 'activate', false);
+        if(!track) return;
+        track.timeScale = 1;
+        this.isOtterActivationPlaying = true;
+        skeleton.addAnimation(0, 'idle_active', true, 0);
+
+        // Run outside Spine callbacks; never interrupt the last blow.
+        this.scheduleOnce(() => {
+            if(!this.node?.isValid || version !== this.otterActivationVersion) return;
+            this.isOtterActivationPlaying = false;
+            if(this.goalCount <= 0) this.setInactiveState();
+        }, 0.6);
+    }
+
     startPreActionEffect(): boolean {
-        if(this.isGenerate && this.goalCount > 0) {
-            this.node.emit("status", "bubble");
-
-            this.playGenerateSound();
+        if(!this.isOtter()) {
+            if(this.isGenerate && this.goalCount > 0) {
+                this.node.emit('status', 'bubble');
+                this.playGenerateSound();
+            }
+            return false;
         }
-
+        if(!this.isGenerate) return false;
+        // Consume once, including when refill is resumed after animations.
+        this.isGenerate = false;
+        this.playOtterActivation();
+        console.log('[OTTER GENERATE]', { row: this.row, col: this.col, goalCount: this.goalCount });
+        this.node.emit('status', 'bubble', this.getOtterSpine()?.node);
+        this.playGenerateSound();
+        if(this.goalCount <= 0) this.setInactiveState();
         return false;
     }
 
@@ -274,10 +305,8 @@ export class Otter extends SpecTileBase {
     }
 
     setInactiveState() {
-        if (this.isInactive) {
-            return;
-        }
-
+        if(this.isInactive) return;
+        if(this.isOtter() && (this.isGenerate || this.isOtterActivationPlaying)) return;
         this.isInactive = true;
 
         if (this.isOtter()) {
