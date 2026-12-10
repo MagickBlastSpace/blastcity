@@ -11,7 +11,7 @@ type GroupLevel = {
 };
 
 const COLORS = new Set(['yellow', 'red', 'blue', 'green', 'purple']);
-const GROUP_ITEMS = new Set([...COLORS, 'bomb', 'rocket_horizontal', 'rocket_vertical', 'discoball', 'crystalball', 'crystalball_yellow', 'crystalball_red', 'crystalball_blue', 'crystalball_green', 'crystalball_purple', 'gargoyle', 'hive', 'lamp', 'pumpkin', 'shell']);
+const GROUP_ITEMS = new Set(['yellow', 'red', 'blue', 'green', 'purple', 'bomb', 'rocket_horizontal', 'rocket_vertical', 'discoball', 'crystalball', 'crystalball_yellow', 'crystalball_red', 'crystalball_blue', 'crystalball_green', 'crystalball_purple', 'gargoyle', 'hive', 'lamp', 'pumpkin', 'shell']);
 const COLOR_REF = /^color_group_([1-6])$/;
 const ITEM_REF = /^group_([1-9]|1[01])$/;
 
@@ -43,7 +43,7 @@ export function parseGenerationGroups(raw: unknown): GenerationGroupsData | null
         const items = rawGroups[id];
         check(ITEM_REF.test(id), `invalid group ID ${id}`);
         check(Array.isArray(items) && items.length > 0 && items.length <= 10000, `${id}: invalid weighted item list`);
-        check(items.every(item => typeof item === 'string' && GROUP_ITEMS.has(item)), `${id}: unsupported group item`);
+        check(items.every(item => typeof item === 'string' && GROUP_ITEMS.has(item)), `${id}: unsupported group items: ${JSON.stringify(items.filter(item => typeof item !== 'string' || !GROUP_ITEMS.has(item)))}`);
         itemGroups[id] = [...items];
     }
     return { colorGroupColors: palette, itemGroups };
