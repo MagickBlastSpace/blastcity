@@ -121,14 +121,14 @@ export class BigGargoyle extends BigBottle {
         if(
             isValid(spine, true) &&
             spine.skeletonData &&
-            spine.findAnimation('land') &&
+            spine.findAnimation('destroy') &&
             uiTile?.getAnimationsLayout()
         ) {
             spine.timeScale = 1;
             spine.clearTracks();
             spine.setToSetupPose();
 
-            uiTile.playAdditionalAnimation(spine, 'land', null, 'big_gargoyle');
+            uiTile.playAdditionalAnimation(spine, 'destroy', null, 'big_gargoyle');
 
             spine.node.active = false;
         } else {
