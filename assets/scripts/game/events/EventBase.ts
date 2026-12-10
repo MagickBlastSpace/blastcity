@@ -130,13 +130,17 @@ export class EventBase extends Component {
 	}
 
 	refresh() {
-		const now = new Date();
-		const timeDiff = this.endTime.getTime() - now.getTime();
+        if(!this.startTime || !this.endTime) {
+            return;
+        }
 
-		if (timeDiff < 0) {
-			this.restartEvent();
-		}
-	}
+        const now = new Date();
+        const timeDiff = this.endTime.getTime() - now.getTime();
+
+        if(timeDiff < 0) {
+            this.restartEvent();
+        }
+    }
 
 	canParticipate(): boolean {
 		return this.isRequiredLevelReached();
