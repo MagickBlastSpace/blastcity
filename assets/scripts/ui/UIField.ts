@@ -1,6 +1,10 @@
-import { _decorator, Component, Node, sp, Vec2, Vec3 } from 'cc';
+import { _decorator, Component, Node, sp, tween, Tween, Vec2, Vec3 } from 'cc';
+import { Field } from '../game/Field';
+import { StatusBase } from '../game/statuses/StatusBase';
+import { TileBase } from '../game/TileBase';
 import { AudioController } from '../utils/AudioController';
 import { UIDiscoballLineRenderer } from './effects/UIDiscoballLineRenderer';
+import { UITile } from './UITile';
 const { ccclass, property } = _decorator;
 
 @ccclass('UIField')
@@ -42,6 +46,33 @@ export class UIField extends Component {
     @property(sp.Skeleton)
     boostersAnimation: sp.Skeleton = null;
 
+    @property(sp.Skeleton)
+    wandAnimation: sp.Skeleton = null;
+
+    @property
+    wandLengthMultiplier: number = 1.45;
+
+    @property
+    wandWidthScale: number = 1;
+
+    @property(sp.Skeleton)
+    wandSparksAnimation: sp.Skeleton = null;
+
+    @property
+    wandScale: number = 0.8;
+
+    @property
+    wandFlightTime: number = 0.45;
+
+    @property
+    wandFlightDelay: number = 0.2;
+
+    @property
+    wandOffsetX: number = 0;
+
+    @property
+    wandOffsetY: number = 0;
+
     private highPriorityStatuses: string[] = ["dynamite", "bubble"];
 
 
@@ -68,16 +99,23 @@ export class UIField extends Component {
         if (this.boostersAnimation) {
             this.boostersAnimation.node.active = false;
         }
-    }
 
+        if(this.wandAnimation) {
+            this.wandAnimation.node.active = false;
+        }
+
+        if(this.wandSparksAnimation) {
+            this.wandSparksAnimation.node.active = false;
+        }
+    }
 
     init(tile: Node, isStatus: boolean, tileType: string) {
         if(tile === null) {
             return;
         }
 
-        const tileComponent = tile.getComponent("TileBase");
-        const tileUi = tile.getComponent("UITile");
+        const tileComponent = tile.getComponent(TileBase);
+        const tileUi = tile.getComponent(UITile);
 
         this.tilesLayout.addChild(tile);
         let layout = tileComponent.isEmptyTile() ? this.emptyTilesLayout : this.tilesLayouts[tileComponent.getRow()];
@@ -121,8 +159,8 @@ export class UIField extends Component {
 
         this.statusLayout.addChild(status);
 
-        const statusComponent = status.getComponent("StatusBase");
-        const tileUi = status.getComponent("UITile");
+        const statusComponent = status.getComponent(StatusBase);
+        const tileUi = status.getComponent(UITile);
 
         let layout = this.highPriorityStatuses.includes(statusComponent.getStatusType().split("_")[0]) ? this.statusLayout : this.statusLayouts[statusComponent.getRow()];
         layout = tileType === "tutorial_finger" ? this.tutorialLayout : layout;
@@ -141,7 +179,7 @@ export class UIField extends Component {
 
         this.tutorialLayout.addChild(item);
 
-        const tileUi = item.getComponent("UITile");
+        const tileUi = item.getComponent(UITile);
 
         let layout = this.tutorialLayouts[row];
 
@@ -151,7 +189,6 @@ export class UIField extends Component {
         tileUi.init(posX, posY, layout, true, "tutorial");
         tileUi.setAnimationsLayout(this.animationsLayout);
     }
-
 
     refresh(tiles: Node[][], statuses: Node[][]) {
         const numRows: number = tiles.length;
@@ -165,7 +202,7 @@ export class UIField extends Component {
                 }
 
                 const tile = tiles[i][j];
-                let tileComponent = tile.getComponent("TileBase");
+                let tileComponent = tile.getComponent(TileBase);
 
                 let newLayout = this.tilesLayouts[tileComponent.getRow()];
 
@@ -189,12 +226,11 @@ export class UIField extends Component {
                 posX = isTripleWidth ? posX + this.tileSize / 2 : posX;
                 posY = isTripleHeight ? posY + this.tileSize / 2 : posY;
 
-                let tileUiComponent = tile.getComponent("UITile");
+                let tileUiComponent = tile.getComponent(UITile);
                 tileUiComponent.moveTo(posX, posY, newLayout);
             }
         }
     }
-
 
     renderLine(
         start: Vec2,
@@ -228,8 +264,20 @@ export class UIField extends Component {
         this.lr.clear();
     }
 
-
     playBoosterAnimation(boosterType: string, row: number, col: number) {
+        console.log('[BOOSTER ACTIVATION]', {
+            boosterType,
+            row,
+            col
+        });
+
+        if(boosterType === 'cannon' && this.wandAnimation) {
+            if(this.playWandAnimation(row, col)) {
+                this.playBoosterSound(boosterType);
+                return;
+            }
+        }
+
         try {
             if(this.boostersAnimation) {
                 const spineNode = this.boostersAnimation.node;
@@ -253,6 +301,178 @@ export class UIField extends Component {
         }
     }
 
+    private playWandAnimation(row: number, col: number): boolean {
+        const spine = this.wandAnimation;
+
+        if(!spine?.skeletonData || !spine.node.isValid) {
+            return false;
+        }
+
+        const fieldComponent =
+            this.field.getComponent('Field') as Field;
+
+        const numRows = fieldComponent?.getNumRows() ?? 9;
+
+        if(numRows <= 0) return false;
+
+        const spineNode = spine.node;
+
+        spineNode.active = true;
+        spine.enabled = true;
+        spine.timeScale = 1;
+
+        if(!spine.findAnimation('activate')) {
+            console.warn('[WAND] activate animation not found');
+
+            spineNode.active = false;
+            return false;
+        }
+
+        const cellStep = this.tileSize + this.tileSpacing;
+
+        const columnHeight =
+            (numRows - 1) * cellStep + this.tileSize;
+
+        const referenceHeight = 1341;
+
+        const posX = col * cellStep + this.xOffset;
+
+        const posY =
+            ((numRows - 1) / 2) * cellStep +
+            this.yOffset;
+
+        const scaleY =
+            (columnHeight / referenceHeight) *
+            this.wandLengthMultiplier;
+
+        spineNode.setPosition(posX, posY, 0);
+
+        spineNode.setScale(
+            this.wandWidthScale,
+            scaleY,
+            1
+        );
+
+        spine.clearTracks();
+        spine.setToSetupPose();
+
+        const entry = spine.setAnimation(
+            0,
+            'activate',
+            false
+        );
+
+        if(!entry) {
+            spineNode.active = false;
+            return false;
+        }
+
+        entry.timeScale = 1;
+
+        this.playWandSparksAnimation(col, numRows);
+
+        spine.setTrackCompleteListener(entry, () => {
+            if(spineNode.isValid) {
+                spineNode.active = false;
+            }
+        });
+
+        console.log('[WAND SIZE DEBUG]', {
+            numRows,
+            tileSize: this.tileSize,
+            tileSpacing: this.tileSpacing,
+            columnHeight,
+            referenceHeight,
+            lengthMultiplier: this.wandLengthMultiplier,
+            scaleY,
+            actualScale: spineNode.scale.clone(),
+            worldScale: spineNode.worldScale.clone(),
+            parentScale: spineNode.parent?.worldScale.clone(),
+            skeletonScale: spine.skeletonData.scale
+        });
+
+        return true;
+    }
+
+    private playWandSparksAnimation(
+        col: number,
+        numRows: number
+    ): void {
+
+        const spine = this.wandSparksAnimation;
+
+        if(!spine?.skeletonData || !spine.node.isValid) {
+            return;
+        }
+
+        const spineNode = spine.node;
+
+        Tween.stopAllByTarget(spineNode);
+
+        spineNode.active = true;
+        spine.enabled = true;
+        spine.timeScale = 1;
+
+        if(!spine.findAnimation('sparks')) {
+            console.warn('[WAND] sparks animation not found');
+
+            spineNode.active = false;
+            return;
+        }
+
+        const cellStep = this.tileSize + this.tileSpacing;
+
+        const posX = col * cellStep + this.xOffset + this.wandOffsetX;
+
+        const startY = (numRows - 1) * cellStep + this.yOffset + this.wandOffsetY;
+
+        const endY = this.yOffset + this.wandOffsetY;
+
+        spineNode.setPosition(posX, startY, 0);
+
+        spineNode.setScale( this.wandScale, this.wandScale, 1 );
+
+        spine.clearTracks();
+        spine.setToSetupPose();
+
+        const entry = spine.setAnimation(
+            0,
+            'sparks',
+            true
+        );
+
+        if(!entry) {
+            spineNode.active = false;
+            return;
+        }
+
+        entry.timeScale = 1;
+
+        spine.updateAnimation(0);
+
+        tween(spineNode)
+            .delay(this.wandFlightDelay)
+            .to(
+                this.wandFlightTime,
+                {
+                    position: new Vec3(
+                        posX,
+                        endY,
+                        0
+                    )
+                },
+                {
+                    easing: 'linear'
+                }
+            )
+            .call(() => {
+                if(!spineNode.isValid) return;
+
+                spine.clearTracks();
+                spineNode.active = false;
+            })
+            .start();
+    }
 
     playBoosterSound(booster: string) {
         switch(booster) {
