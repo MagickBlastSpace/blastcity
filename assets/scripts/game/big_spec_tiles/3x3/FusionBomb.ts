@@ -1,9 +1,9 @@
 import { _decorator, Component, Node } from 'cc';
-import { Lemonade } from '../Lemonade';
+import { Potions } from '../Potions';
 const { ccclass, property } = _decorator;
 
 @ccclass('FusionBomb')
-export class FusionBomb extends Lemonade {
+export class FusionBomb extends Potions {
     @property(Node)
     redHp2: Node = null;
     @property(Node)

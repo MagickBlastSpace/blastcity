@@ -1,9 +1,9 @@
-import { _decorator, Component, Node, Vec2, sp } from 'cc';
+import { _decorator, Node, sp, Vec2 } from 'cc';
 import { BigTileBase } from './BigTileBase';
 const { ccclass, property } = _decorator;
 
-@ccclass('Lemonade')
-export class Lemonade extends BigTileBase {
+@ccclass('Potions')
+export class Potions extends BigTileBase {
 
     @property(Node)
     redHp: Node = null;
@@ -36,11 +36,11 @@ export class Lemonade extends BigTileBase {
     @property(Vec2)
     yellow_Position_b: Vec2 = null;
 
-    private strengthRed: number;
-    private strengthBlue: number;
-    private strengthGreen: number;
-    private strengthYellow: number;
-    private strengthPurple: number;
+    protected strengthRed: number;
+    protected strengthBlue: number;
+    protected strengthGreen: number;
+    protected strengthYellow: number;
+    protected strengthPurple: number;
 
 
     init(row: number, col: number, tileType: string) {
@@ -64,7 +64,7 @@ export class Lemonade extends BigTileBase {
         if(this.isSubscribed) {
             return;
         }
-        
+
         super.subscribeOnFieldEvents(field);
 
         let fieldComp = field.getComponent("Field");
@@ -108,7 +108,7 @@ export class Lemonade extends BigTileBase {
         if(this.isDamaged) {
             return;
         }
-        
+
         if(damageType === "red" && this.strengthRed > 0) {
             this.strengthRed--;
             this.setAsDamaged();
@@ -155,7 +155,7 @@ export class Lemonade extends BigTileBase {
         if(this.isDamaged && !this.isReadyToDestroy()) {
             this.playDamageSound();
         }
-        
+
         this.refresh();
     }
 
@@ -213,7 +213,7 @@ export class Lemonade extends BigTileBase {
     setAsDamaged() {
         super.setAsDamaged();
 
-        this.node.emit("goal", "lemonade");
+        this.node.emit("goal", "potions");
     }
 
     clearExtra() {

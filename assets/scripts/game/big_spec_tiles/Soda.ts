@@ -47,7 +47,7 @@ export class Soda extends BigTileBase {
     setAsDamaged() {
         super.setAsDamaged();
 
-        this.node.emit("goal", "lemonade");
+        this.node.emit("goal", "potions");
 
         if(this.strength > 0) {
             this.playDamageSound();

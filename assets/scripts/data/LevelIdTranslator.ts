@@ -9,6 +9,10 @@
  */
 
 export const LEGACY_LEVEL_IDS: Readonly<Record<string, string>> = {
+    Lemonade: 'potions',
+    lemonade: 'potions',
+    potions: 'potions',
+
     Fish: 'Otter',
     fish: 'otter',
 
@@ -126,6 +130,22 @@ export class LevelIdTranslator {
                     : id
             );
         };
+
+        const legacyTutorialIds: Record<string, string> = {
+            'tutorial.balloon': 'tutorial.crystalball',
+            'tutorial.duck': 'tutorial.gargoyle',
+            'tutorial.coloredballoon': 'tutorial.coloredcrystalball',
+            'tutorial.pinata': 'tutorial.hive',
+            'tutorial.bigpinata': 'tutorial.bighive',
+            'tutorial.watermelon': 'tutorial.pumpkin',
+            'tutorial.fish': 'tutorial.otter',
+            'tutorial.lemonade': 'tutorial.potions',
+            'tutorial.lemonadecolor': 'tutorial.potionscolor',
+        };
+
+        if(typeof data.tutorial === 'string') {
+            data.tutorial = legacyTutorialIds[data.tutorial] ?? data.tutorial;
+        }
 
         translateItems(data.specialTiles);
 
