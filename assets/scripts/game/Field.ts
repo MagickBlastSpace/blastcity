@@ -42,6 +42,7 @@ import { Boosters } from './boosters/Boosters';
 import { ButlersGift } from './boosters/ButlersGift';
 import { StartBonuses } from './boosters/StartBonuses';
 import { SpecTileBase } from './spec_tiles/SpecTileBase';
+import { Otter } from './spec_tiles/lvl_321/Otter';
 import { StatusBase } from './statuses/StatusBase';
 const { ccclass, property } = _decorator;
 
@@ -99,6 +100,8 @@ export class Field extends Component {
     private activeDiscoballSequences: Set<Node> = new Set();
     private activeCoinCollects: Set<object> = new Set();
     private activeOtterBubbleFlights: Set<object> = new Set();
+    private otterRefillVersion = 0;
+    private activeSupportReleaseWaits: Set<object> = new Set();
     private shouldActivateBonusPoolAfterDiscoball: boolean = false;
     private discoballPendingBlockingInaction: boolean = false;
 
@@ -290,6 +293,10 @@ export class Field extends Component {
 		this.level.on('all_goals_complete_event', (movesRemain) =>
 			this.setLevelAsCompleted(movesRemain),
 		);
+        this.node.on('booster_visual_wait', (seconds: number) => {
+            this.waitForSupportRelease(seconds);
+        }, this);
+
 		this.level.on('extra', () => {
 			this.scheduleRespawn(0.2, true);
 		});
@@ -307,12 +314,18 @@ export class Field extends Component {
 				}
 			});
 
-			this.boosters[i].node.on(
-				'booster_activation',
-				(boosterType, row, col) => {
-					this.node.emit('booster', boosterType, row, col);
-				},
-			);
+			this.boosters[i].node.on( 'booster_activation', (boosterType, row, col) => {
+                    if( boosterType === 'bow' || boosterType === 'arrow' ) {
+                        this.waitForSupportRelease(2.8);
+                    }
+
+                    if(boosterType === 'cannon') {
+                        this.waitForSupportRelease(2.34);
+                    }
+
+                    this.node.emit( 'booster', boosterType, row, col );
+                },
+            );
 		}
 
 		this.isSuperDiscoballMode = false;
@@ -343,21 +356,71 @@ export class Field extends Component {
         isRespawn: boolean,
         isBlockingInactionEffect: boolean
     ): boolean {
-        if(this.activeCoinCollects.size === 0 && this.activeOtterBubbleFlights.size === 0) return false;
+        if(
+            this.activeCoinCollects.size === 0 &&
+            this.activeOtterBubbleFlights.size === 0
+        ) {
+            return false;
+        }
 
         this.pendingCoinSpawn = {
-            isRespawn: isRespawn || (this.pendingCoinSpawn?.isRespawn ?? false),
-            isBlockingInactionEffect: isBlockingInactionEffect ||
+            isRespawn:
+                isRespawn ||
+                (this.pendingCoinSpawn?.isRespawn ?? false),
+
+            isBlockingInactionEffect:
+                isBlockingInactionEffect ||
                 (this.pendingCoinSpawn?.isBlockingInactionEffect ?? false)
         };
 
         this.isClickAvailable = false;
 
-        console.log('[COIN RESPAWN] Waiting for collect', {
-            activeCollects: this.activeCoinCollects.size
+        return true;
+    }
+
+    private deferFieldFall(
+        isRespawn: boolean,
+        isBlockingInactionEffect: boolean
+    ): boolean {
+
+        if(this.activeSupportReleaseWaits.size === 0) {
+            return false;
+        }
+
+        this.pendingCoinSpawn = {
+            isRespawn:
+                isRespawn ||
+                (this.pendingCoinSpawn?.isRespawn ?? false),
+
+            isBlockingInactionEffect:
+                isBlockingInactionEffect ||
+                (this.pendingCoinSpawn?.isBlockingInactionEffect ?? false)
+        };
+
+        this.isClickAvailable = false;
+
+        console.log('[FIELD FALL] Waiting for visual effects', {
+            waits: this.activeSupportReleaseWaits.size
         });
 
         return true;
+    }
+
+    private waitForSupportRelease(seconds: number): void {
+        if(this.winSkipFinalized || !Number.isFinite(seconds) || seconds <= 0) return;
+
+        const token = {};
+        this.activeSupportReleaseWaits.add(token);
+        this.isClickAvailable = false;
+
+        this.scheduleOnce(() => {
+            // Reset/skip clears the set, invalidating callbacks from the old board.
+            if(!this.activeSupportReleaseWaits.delete(token)) return;
+            if(this.activeSupportReleaseWaits.size === 0 && this.pendingCoinSpawn) {
+                this.unschedule(this.resumeCoinSpawn);
+                this.scheduleOnce(this.resumeCoinSpawn, 0);
+            }
+        }, seconds);
     }
 
     private resumeCoinSpawn(): void {
@@ -365,6 +428,7 @@ export class Field extends Component {
             this.winSkipFinalized ||
             this.activeCoinCollects.size > 0 ||
             this.activeOtterBubbleFlights.size > 0 ||
+            this.activeSupportReleaseWaits.size > 0 ||
             this.activeDiscoballSequences.size > 0 ||
             this.isSpawnScheduled ||
             !this.pendingCoinSpawn
@@ -385,6 +449,8 @@ export class Field extends Component {
 
         this.activeCoinCollects.clear();
         this.activeOtterBubbleFlights.clear();
+        this.otterRefillVersion++;
+        this.activeSupportReleaseWaits.clear();
         this.pendingCoinSpawn = null;
         this.node.emit('otter_bubble_cancel_all');
     }
@@ -788,8 +854,6 @@ export class Field extends Component {
 						level.tutorialTiles[i].col,
 						level.tutorialTiles[i].id,
 					);
-
-					this.spawnedTutorialItems.push(item);
 				}
 			}
 		}
@@ -1481,7 +1545,7 @@ export class Field extends Component {
 
 	spawnTutorialItem(row: number, col: number, id: string): Node {
 		const prefab = this.tutorialPrefabs.find((p) => p.id === id)?.prefab;
-		if (prefab === null) {
+		if (!prefab) {
 			return;
 		}
 
@@ -1692,7 +1756,12 @@ export class Field extends Component {
 			this.setAllDamagedByType(tileId);
 		});
         tileNode.on('status', (statusId: string, sourceSpineNode?: Node) => {
-            const cleanTiles = this.getAllCleanTilesPositions();
+            const isOtterBubble = tileType === 'otter' && statusId === 'bubble';
+            if(isOtterBubble && this.winSkipFinalized) return;
+
+            const cleanTiles = isOtterBubble
+                ? this.getOtterBubbleTargets()
+                : this.getAllCleanTilesPositions();
             if(cleanTiles.length === 0) {
                 if(tileType === 'otter') console.log('[OTTER] No eligible bubble cell');
                 return;
@@ -1701,7 +1770,12 @@ export class Field extends Component {
             const spawnedStatus = this.spawnStatus(position.x, position.y, statusId);
             if(!isValid(spawnedStatus, true)) return;
 
-            if(tileType === 'otter' && statusId === 'bubble' &&
+            if(isOtterBubble) {
+                // The flying effect is the only visual entrance for this status.
+                spawnedStatus.getComponent(UITile)?.placeImmediatelyAtCell();
+            }
+
+            if(isOtterBubble &&
                 isValid(sourceSpineNode, true) && !this.winSkipFinalized) {
                 const token = {};
                 const onStarted = (): void => {
@@ -1727,6 +1801,10 @@ export class Field extends Component {
             }
             this.node.emit('spawn', statusId);
         });
+		tileNode.on('fall_support_wait', (seconds: number) => {
+            this.waitForSupportRelease(seconds);
+        });
+
 		tileNode.on('status_static', (row, col, statusId) => {
 			if (this.checkPositionForStatus(row, col)) {
 				this.spawnStatus(row, col, statusId);
@@ -3211,32 +3289,63 @@ export class Field extends Component {
             this.unschedule(this.resumeCoinSpawn);
         }
 
+        const otterRefillVersion = ++this.otterRefillVersion;
+
         try {
             this.checkStatusesForDestroy();
             this.checkSpecTilesForDestroy();
 
-            if(this.deferCoinSpawn(isRespawn, isBlockingInactionEffect)) {
+            if(this.deferCoinSpawn(
+                isRespawn,
+                isBlockingInactionEffect
+            )) {
+                return;
+            }
+
+            if(this.deferFieldFall(
+                isRespawn,
+                isBlockingInactionEffect
+            )) {
                 return;
             }
 
             this.checkSpecTilesPreActionEffect();
 
-            if(this.deferCoinSpawn(isRespawn, isBlockingInactionEffect)) {
+            if(this.deferCoinSpawn(
+                isRespawn,
+                isBlockingInactionEffect
+            )) {
+                return;
+            }
+
+            if(this.deferFieldFall(
+                isRespawn,
+                isBlockingInactionEffect
+            )) {
                 return;
             }
 
             this.fallTiles();
 
         } catch(error) {
+
             console.log('Spawn Err: ' + error);
 
-            this.scheduleRespawn(0.2, isBlockingInactionEffect);
+            this.scheduleRespawn(
+                0.2,
+                isBlockingInactionEffect
+            );
+
             return;
         }
 
         const isSpecDestroyed = this.checkSpecTilesForDestroy();
 
         if(this.deferCoinSpawn(isRespawn, isBlockingInactionEffect)) {
+            return;
+        }
+
+        if(this.deferFieldFall(isRespawn, isBlockingInactionEffect)) {
             return;
         }
 
@@ -3364,20 +3473,147 @@ export class Field extends Component {
 				return;
 			}
 
-			if (this.isCompleteScheduled) {
-				this.node.emit('complete', this.countBonusGold());
-				return;
-			}
+            // An older refill must not finalize a newer board.
+            if(otterRefillVersion !== this.otterRefillVersion) return;
 
-			this.checkSpecTilesInActionEffect(isBlockingInactionEffect);
+            if(this.getPendingOtters().length > 0 ||
+                this.activeOtterBubbleFlights.size > 0) {
+                this.isClickAvailable = false;
+                this.finishOtterRefill(otterRefillVersion, isBlockingInactionEffect);
+                return;
+            }
 
-			this.checkForPotentialBonuses();
-
-			SaveData.instance.saveLevelProgressData();
-
-			this.setPrimaryColors();
+            this.finishRefill(isBlockingInactionEffect);
 		}, this.fallTime);
 	}
+
+    private getPendingOtters(): Otter[] {
+        const pending = new Set<Otter>();
+
+        for(const row of this.tileArray) {
+            for(const tile of row) {
+                if(!isValid(tile, true) || !tile.activeInHierarchy) continue;
+
+                const otter = tile.getComponent(Otter);
+                if(otter?.hasPendingOtterBubble()) pending.add(otter);
+            }
+        }
+
+        return Array.from(pending);
+    }
+
+    private getOtterBubbleTargets(): Vec2[] {
+        return this.getAllCleanTilesPositions().filter(position => {
+            const tile = this.tileArray[position.x]?.[position.y];
+            if(!isValid(tile, true) || !tile.activeInHierarchy) return false;
+
+            const ui = tile.getComponent(UITile);
+            return !!ui && !ui.isVisualMoving();
+        });
+    }
+
+    private areOtterRefillTilesSettled(): boolean {
+        for(const row of this.tileArray) {
+            for(const tile of row) {
+                if(!isValid(tile, true) || !tile.activeInHierarchy) continue;
+                if(tile.getComponent(TileBase)?.isEmptyTile()) continue;
+
+                if(tile.getComponent(UITile)?.isVisualMoving()) return false;
+            }
+        }
+
+        return true;
+    }
+
+    private finishOtterRefill(
+        version: number,
+        isBlockingInactionEffect: boolean,
+        visualAttempts: number = 0
+    ): void {
+        if(this.winSkipFinalized || version !== this.otterRefillVersion ||
+            !isValid(this.node, true) || !this.node.activeInHierarchy) return;
+
+        this.isClickAvailable = false;
+
+        // A new scheduled refill or bonus chain owns the next finalization.
+        // Existing flight-finished handlers resume pendingCoinSpawn if needed.
+        if(this.isSpawnScheduled || this.pendingCoinSpawn ||
+            this.activeDiscoballSequences.size > 0 ||
+            this.isBonusPoolActivated || this.bonusPool.length > 0 ||
+            this.checkIfAnyBonusActivated()) return;
+
+        const retry = (attempts: number): void => {
+            this.scheduleOnce(() => {
+                this.finishOtterRefill(version, isBlockingInactionEffect, attempts);
+            }, 0.05);
+        };
+
+        // These waits remain independent of the visual-fall wait.
+        if(this.activeSupportReleaseWaits.size > 0 ||
+            this.activeCoinCollects.size > 0 ||
+            this.activeOtterBubbleFlights.size > 0) {
+            retry(visualAttempts);
+            return;
+        }
+
+        const pending = this.getPendingOtters();
+
+        if(pending.length > 0) {
+            const settled = this.areOtterRefillTilesSettled();
+
+            if(!settled && visualAttempts < 40) {
+                retry(visualAttempts + 1);
+                return;
+            }
+
+            if(!settled) {
+                // A stale movement flag must not freeze the board forever.
+                // getOtterBubbleTargets still excludes all moving/empty tiles.
+                console.warn('[OTTER TIMING] Visual wait limit; using settled targets only');
+            }
+
+            console.log('[OTTER TIMING] Generate after refill', {
+                otters: pending.length,
+                settled,
+                targets: this.getOtterBubbleTargets().length
+            });
+
+            // Preserve each already-recorded hit. Statuses are reserved synchronously,
+            // so two otters cannot select the same empty-status cell.
+            for(const otter of pending) {
+                if(!isValid(otter, true) || !isValid(otter.node, true) ||
+                    !otter.hasPendingOtterBubble()) continue;
+
+                otter.startPreActionEffect();
+            }
+
+            if(this.activeOtterBubbleFlights.size > 0) {
+                retry(visualAttempts);
+                return;
+            }
+        }
+
+        if(version !== this.otterRefillVersion || this.winSkipFinalized ||
+            this.isSpawnScheduled || this.pendingCoinSpawn ||
+            this.activeDiscoballSequences.size > 0 ||
+            this.isBonusPoolActivated || this.bonusPool.length > 0) return;
+
+        this.finishRefill(isBlockingInactionEffect);
+    }
+
+    private finishRefill(isBlockingInactionEffect: boolean): void {
+        if(this.winSkipFinalized) return;
+
+        if(this.isCompleteScheduled) {
+            this.node.emit('complete', this.countBonusGold());
+            return;
+        }
+
+        this.checkSpecTilesInActionEffect(isBlockingInactionEffect);
+        this.checkForPotentialBonuses();
+        SaveData.instance.saveLevelProgressData();
+        this.setPrimaryColors();
+    }
 
     private beginDiscoballSequence(tileNode: Node): void {
         if(this.activeDiscoballSequences.has(tileNode)) {
@@ -3727,6 +3963,14 @@ export class Field extends Component {
 					}
 
 					if (tileComponent.isSpecialTile()) {
+                        if(tileComponent.getTileType() === 'otter') {
+                            // Retain the hit flag until the final refill has landed.
+                            if(tile.getComponent(Otter)?.hasPendingOtterBubble()) {
+                                this.isClickAvailable = false;
+                            }
+                            continue;
+                        }
+
 						tileComponent.startPreActionEffect(this.tileArray);
 					}
 				}

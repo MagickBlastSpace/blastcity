@@ -63,6 +63,7 @@ export class UITile extends Component {
 
     public keepSpineVisible: boolean = false;
     public useSpineDestroyOnly: boolean = false;
+    public spineDestroyOnlyMinDuration: number = 1.35;
 
     protected fallTime: number = 0.35;
     protected fallSpeed: number = 3300;
@@ -327,7 +328,7 @@ export class UITile extends Component {
                 if (this.node.isValid) {
                     this.node.destroy();
                 }
-            }, Math.max(0, delay) + 1.35);
+            }, Math.max(0, delay) + this.spineDestroyOnlyMinDuration);
 
             return;
         }
@@ -673,8 +674,15 @@ export class UITile extends Component {
     }
 
     public prepareBonusSpawnAtCell(): void {
-        if(!this.node.isValid) return;
+        this.placeImmediatelyAtCell();
+    }
 
+    public placeImmediatelyAtCell(): void {
+        if(!isValid(this.node, true)) return;
+
+        this.visualMovementTween?.stop();
+        this.visualMovementTween = null;
+        this.isVisualMovementActive = false;
         Tween.stopAllByTarget(this.node);
 
         if(this.targetLayout && isValid(this.targetLayout, true)) {

@@ -73,6 +73,78 @@ export class UIField extends Component {
     @property
     wandOffsetY: number = 0;
 
+    @property(sp.Skeleton)
+    stampAnimation: sp.Skeleton = null;
+
+    @property
+    stampScale: number = 1;
+
+    @property
+    stampOffsetX: number = 0;
+
+    @property
+    stampOffsetY: number = 0;
+
+    @property(sp.Skeleton)
+    broomAnimation: sp.Skeleton = null;
+
+    @property(sp.Skeleton)
+    broomPathAnimation: sp.Skeleton = null;
+
+    @property
+    broomScale: number = 0.8;
+
+    @property
+    broomPathLengthMultiplier: number = 1;
+
+    @property
+    broomPathHeightScale: number = 1;
+
+    @property
+    broomOffsetY: number = 0;
+
+    @property
+    broomPathOffsetX: number = 0;
+
+    @property
+    broomPathOffsetY: number = 0;
+
+    @property(sp.Skeleton)
+    wandCastAnimation: sp.Skeleton = null;
+
+    @property
+    wandCastWidthScale: number = 1;
+
+    @property
+    wandCastLengthMultiplier: number = 1;
+
+    @property
+    wandCastOffsetX: number = 0;
+
+    @property
+    wandCastOffsetY: number = 0;
+
+    @property
+    wandCastFallDelay: number = 2.34;
+
+    @property(sp.Skeleton)
+    tornadoAnimation: sp.Skeleton = null;
+
+    @property
+    tornadoScale: number = 2.6;
+
+    @property
+    tornadoPlaybackSpeed: number = 1.15;
+
+    @property
+    tornadoTravelTime: number = 2.05;
+
+    @property
+    tornadoTravelPadding: number = 80;
+
+    @property
+    tornadoOffsetY: number = -220;
+
     private highPriorityStatuses: string[] = ["dynamite", "bubble"];
 
 
@@ -104,8 +176,24 @@ export class UIField extends Component {
             this.wandAnimation.node.active = false;
         }
 
+        if(this.wandCastAnimation) {
+            this.wandCastAnimation.node.active = false;
+        }
+
         if(this.wandSparksAnimation) {
             this.wandSparksAnimation.node.active = false;
+        }
+
+        if(this.tornadoAnimation) {
+            this.tornadoAnimation.node.active = false;
+        }
+
+        for (const spine of [
+            this.stampAnimation,
+            this.broomAnimation,
+            this.broomPathAnimation
+        ]) {
+            if (spine) spine.node.active = false;
         }
     }
 
@@ -142,14 +230,15 @@ export class UIField extends Component {
         tileUi.init(posX, posY, layout, false, tileType);
         tileUi.setAnimationsLayout(this.animationsLayout);
 
-        tile.on('render_line', (start: Vec2, end: Vec2, skinName: string = 'blue', animationName: 'line_color_1' | 'line_color_2' = 'line_color_1',
+        tile.on('render_line', (start: Vec2, end: Vec2, skinName: string = 'blue', animationName: 'light_color_1' | 'light_color_2' = 'light_color_1',
             onFinished?: (reached: boolean) => void ) => { this.renderLine(start, end, skinName, animationName, onFinished); });
 
-        tile.on('get_discoball_line_duration', (receive: (seconds: number) => void) => {
-            receive(this.lr?.getMaxLineDuration() ?? 0.87);
+        tile.on('get_discoball_light_duration', (receive: (seconds: number) => void) => {
+            receive(this.lr?.getMaxLineDuration() ?? 2.0333);
         });
 
         tile.on('clear_lines', () => this.clearLines());
+        tile.on('clear_white_lines', () => {this.lr?.clearWhiteLines();});
     }
 
     initStatus(status: Node, tileType: string) {
@@ -236,20 +325,22 @@ export class UIField extends Component {
         start: Vec2,
         end: Vec2,
         skinName: string = 'blue',
-        animationName: 'line_color_1' | 'line_color_2' = 'line_color_1',
+        animationName: 'light_color_1' | 'light_color_2' = 'light_color_1',
         onFinished?: (reached: boolean) => void
     ): void {
-        if(!this.lr || !this.lr.isValid) {
+        if (!this.lr || !this.lr.isValid) {
             console.warn('[DISCO LINE] Renderer missing');
             onFinished?.(false);
             return;
         }
 
-        const start_pos_X = start.y * (this.tileSize + this.tileSpacing) + this.xOffset;
-        const start_pos_Y = start.x * (this.tileSize + this.tileSpacing) + this.xOffset;
+        const step = this.tileSize + this.tileSpacing;
 
-        const end_pos_X = end.y * (this.tileSize + this.tileSpacing) + this.xOffset;
-        const end_pos_Y = end.x * (this.tileSize + this.tileSpacing) + this.xOffset;
+        const start_pos_X = start.y * step + this.xOffset;
+        const start_pos_Y = start.x * step + this.yOffset;
+
+        const end_pos_X = end.y * step + this.xOffset;
+        const end_pos_Y = end.x * step + this.yOffset;
 
         this.lr.renderDiscoballLine(
             new Vec3(start_pos_X, start_pos_Y, 0),
@@ -265,17 +356,52 @@ export class UIField extends Component {
     }
 
     playBoosterAnimation(boosterType: string, row: number, col: number) {
-        console.log('[BOOSTER ACTIVATION]', {
+        console.log('[NEW BOOSTERS DEBUG]', {
             boosterType,
             row,
-            col
+            col,
+
+            stampAssigned: !!this.stampAnimation,
+            stampData: !!this.stampAnimation?.skeletonData,
+            stampAnimationFound: !!this.stampAnimation?.findAnimation('stamp_hit'),
+
+            broomAssigned: !!this.broomAnimation,
+            broomData: !!this.broomAnimation?.skeletonData,
+            broomAnimationFound: !!this.broomAnimation?.findAnimation('broom'),
+
+            broomPathAssigned: !!this.broomPathAnimation,
+            broomPathData: !!this.broomPathAnimation?.skeletonData,
+            broomPathAnimationFound: !!this.broomPathAnimation?.findAnimation('path'),
+
+            broomSameNode:
+                this.broomAnimation?.node === this.broomPathAnimation?.node,
+
+            numCols: this.field?.getComponent(Field)?.getNumCols()
         });
 
-        if(boosterType === 'cannon' && this.wandAnimation) {
-            if(this.playWandAnimation(row, col)) {
-                this.playBoosterSound(boosterType);
-                return;
+        if (boosterType === 'hammer' && this.playStampAnimation(row, col)) {
+            this.playBoosterSound('hammer');
+            return;
+        }
+
+        if ((boosterType === 'arrow' || boosterType === 'bow') &&
+            this.playBroomAnimation(row)) {
+            this.playBoosterSound('bow');
+            return;
+        }
+
+        if(boosterType === 'cannon' && this.playWandCastAnimation(col)) {
+            this.playBoosterSound(boosterType);
+            return;
+        }
+
+        if(boosterType === 'jesterhat') {
+            if(!this.playTornadoAnimation()) {
+                console.error(
+                    '[TORNADO] Failed to play tornado_shuffle'
+                );
             }
+            return;
         }
 
         try {
@@ -299,6 +425,333 @@ export class UIField extends Component {
         } catch (error) {
             console.error('Error setting boosters spine animation:', error);
         }
+    }
+
+    private canPlayBoosterSpine(spine: sp.Skeleton, name: string): boolean {
+        return !!(spine?.node?.isValid && spine.skeletonData && name );
+    }
+
+    private startNewBoosterSpine(
+        spine: sp.Skeleton,
+        name: string,
+        position: Vec3,
+        scale: Vec3
+    ): boolean {
+        if (!this.canPlayBoosterSpine(spine, name)) {
+            console.warn('[BOOSTER SPINE] Missing component or data:', name);
+            return false;
+        }
+
+        const node = spine.node;
+
+        Tween.stopAllByTarget(node);
+
+        node.setPosition(position);
+        node.setScale(scale);
+
+        node.active = true;
+        spine.enabled = true;
+        spine.timeScale = 1;
+
+        if (!node.activeInHierarchy) {
+            console.warn('[BOOSTER SPINE] Parent is inactive:', name);
+
+            node.active = false;
+            return false;
+        }
+
+        const animation = spine.findAnimation(name);
+
+        if (!animation) {
+            console.warn('[BOOSTER SPINE] Animation not found:', name);
+
+            node.active = false;
+            return false;
+        }
+
+        spine.clearTracks();
+        spine.setToSetupPose();
+
+        const entry = spine.setAnimation(0, name, false);
+
+        if (!entry) {
+            console.warn('[BOOSTER SPINE] Track not created:', name);
+
+            node.active = false;
+            return false;
+        }
+
+        entry.timeScale = 1;
+
+        spine.updateAnimation(0);
+
+        spine.setTrackCompleteListener(entry, () => {
+            if (node.isValid) {
+                Tween.stopAllByTarget(node);
+                node.active = false;
+            }
+        });
+
+        console.log('[BOOSTER SPINE] Playing:', name);
+
+        return true;
+    }
+
+    private playStampAnimation(row: number, col: number): boolean {
+        const step = this.tileSize + this.tileSpacing;
+        const scale = this.tileSize / 168 * this.stampScale;
+        return this.startNewBoosterSpine(
+            this.stampAnimation,
+            'stamp_hit',
+            new Vec3(
+                col * step + this.xOffset + this.stampOffsetX,
+                row * step + this.yOffset + this.stampOffsetY,
+                0
+            ),
+            new Vec3(scale, scale, 1)
+        );
+    }
+
+    private playBroomAnimation(row: number): boolean {
+        const broom = this.broomAnimation;
+
+        if(!this.canPlayBoosterSpine(broom, 'broom')) {
+            return false;
+        }
+
+        const fieldComponent = this.field.getComponent(Field);
+        const cols = fieldComponent?.getNumCols() ?? 0;
+
+        if(cols !== 9) {
+            console.error('[BROOM] New animation requires exactly 9 columns', { cols });
+            return false;
+        }
+
+        const step = this.tileSize + this.tileSpacing;
+        const centerX = this.xOffset + (cols - 1) * step / 2;
+        const y = row * step + this.yOffset + this.broomOffsetY;
+        const scale = step / 145 * this.broomScale;
+        const node = broom.node;
+
+        Tween.stopAllByTarget(node);
+
+        node.setPosition(new Vec3(centerX, y, 0));
+        node.setScale(new Vec3(scale, scale, 1));
+        node.active = true;
+
+        broom.enabled = true;
+        broom.timeScale = 1;
+        broom.clearTracks();
+        broom.setToSetupPose();
+
+        const entry = broom.setAnimation(0, 'broom', false);
+
+        if(!entry) {
+            node.active = false;
+            return false;
+        }
+
+        entry.timeScale = 1;
+
+        broom.setTrackCompleteListener(entry, () => {
+            if(node.isValid) {
+                node.active = false;
+            }
+        });
+
+        broom.updateAnimation(0);
+
+        return true;
+    }
+
+    private playWandCastAnimation(col: number): boolean {
+        const spine = this.wandCastAnimation;
+
+        if(!spine?.skeletonData || !spine.node.isValid) {
+            return false;
+        }
+
+        const fieldComponent = this.field.getComponent(Field);
+        const rows = fieldComponent?.getNumRows() ?? 0;
+        const cols = fieldComponent?.getNumCols() ?? 0;
+
+        if(rows <= 0 || col < 0 || col >= cols) {
+            return false;
+        }
+
+        const step = this.tileSize + this.tileSpacing;
+        const columnHeight = (rows - 1) * step + this.tileSize;
+
+        const scaleX = this.tileSize / 146 * this.wandCastWidthScale;
+        const scaleY = columnHeight / 1330 * this.wandCastLengthMultiplier;
+
+        const x = col * step + this.xOffset + this.wandCastOffsetX;
+        const y = (rows - 1) * step / 2 + this.yOffset + 8.5 * scaleY + this.wandCastOffsetY;
+
+        try {
+            if(!this.startNewBoosterSpine(
+                spine,
+                'wand_cast',
+                new Vec3(x, y, 0),
+                new Vec3(scaleX, scaleY, 1)
+            )) {
+                return false;
+            }
+        } catch(error) {
+            if(spine.node.isValid) {
+                Tween.stopAllByTarget(spine.node);
+                spine.node.active = false;
+            }
+
+            console.error('[WAND CAST] Failed', error);
+            return false;
+        }
+
+        this.field.emit('booster_visual_wait', this.wandCastFallDelay);
+
+        console.log('[WAND CAST] Playing', {
+            col,
+            rows,
+            columnHeight,
+            scaleX,
+            scaleY,
+            fallDelay: this.wandCastFallDelay
+        });
+
+        return true;
+    }
+
+    private playTornadoAnimation(): boolean {
+        const spine = this.tornadoAnimation;
+
+        if(!this.canPlayBoosterSpine(spine, 'tornado_shuffle')) {
+            console.error('[TORNADO] Spine is not ready', {
+                assigned: !!spine,
+                skeletonData: !!spine?.skeletonData,
+                animationFound:
+                    !!spine?.findAnimation('tornado_shuffle')
+            });
+
+            return false;
+        }
+
+        const fieldComponent = this.field.getComponent(Field);
+
+        const rows = fieldComponent?.getNumRows() ?? 0;
+        const cols = fieldComponent?.getNumCols() ?? 0;
+
+        if(rows <= 0 || cols <= 0) {
+            console.error('[TORNADO] Invalid field size', {
+                rows,
+                cols
+            });
+
+            return false;
+        }
+
+        const step = this.tileSize + this.tileSpacing;
+
+        const left =
+            this.xOffset -
+            this.tornadoTravelPadding;
+
+        const right =
+            this.xOffset +
+            (cols - 1) * step +
+            this.tornadoTravelPadding;
+
+        const centerY =
+            this.yOffset +
+            ((rows - 1) * step) / 2 +
+            this.tornadoOffsetY;
+
+        const node = spine.node;
+
+        Tween.stopAllByTarget(node);
+
+        node.setPosition(
+            new Vec3(
+                left,
+                centerY,
+                0
+            )
+        );
+
+        node.setScale(
+            new Vec3(
+                this.tornadoScale,
+                this.tornadoScale,
+                1
+            )
+        );
+
+        node.active = true;
+
+        spine.enabled = true;
+        spine.timeScale = 1;
+
+        spine.clearTracks();
+        spine.setToSetupPose();
+
+        const entry =
+            spine.setAnimation(
+                0,
+                'tornado_shuffle',
+                false
+            );
+
+        if(!entry) {
+            node.active = false;
+            return false;
+        }
+
+        entry.timeScale =
+            this.tornadoPlaybackSpeed;
+
+        console.log('[TORNADO] Playing', {
+            rows,
+            cols,
+            left,
+            right,
+            centerY,
+            scale: this.tornadoScale,
+            speed: this.tornadoPlaybackSpeed,
+            travelTime: this.tornadoTravelTime
+        });
+
+       tween(node)
+            .to(
+                this.tornadoTravelTime,
+                {
+                    position: new Vec3(
+                        right,
+                        centerY,
+                        0
+                    )
+                },
+                {
+                    easing: 'sineInOut'
+                }
+            )
+            .start();
+
+        spine.setTrackCompleteListener(
+            entry,
+            () => {
+
+                if(!node.isValid) {
+                    return;
+                }
+
+                Tween.stopAllByTarget(node);
+
+                node.active = false;
+
+                console.log('[TORNADO] Complete');
+            }
+        );
+
+        return true;
     }
 
     private playWandAnimation(row: number, col: number): boolean {

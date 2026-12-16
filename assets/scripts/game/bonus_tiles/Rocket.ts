@@ -340,7 +340,7 @@ export class Rocket extends BonusTileBase {
                             new Vec2(comboComp.getRow(), comboComp.getCol()),
                             new Vec2(tiles[i].getRow(), tiles[i].getCol()),
                             discoComp?.getLineSkinName() ?? 'blue',
-                            discoComp?.getLineAnimationForTarget(tiles[i].getTileType()) ?? 'line_color_1'
+                            discoComp?.getLineAnimationForTarget(tiles[i].getTileType()) ?? 'light_color_1'
                         );
                     }
                 }

@@ -270,6 +270,10 @@ export class Otter extends SpecTileBase {
         }, 0.6);
     }
 
+    public hasPendingOtterBubble(): boolean {
+        return this.isOtter() && this.isGenerate;
+    }
+
     startPreActionEffect(): boolean {
         if(!this.isOtter()) {
             if(this.isGenerate && this.goalCount > 0) {

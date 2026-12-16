@@ -157,6 +157,13 @@ export class Box extends SpecTileBase {
             return;
         }
 
+        const animation = this.boxSpine.findAnimation('destroy');
+        if(animation && Number.isFinite(animation.duration) && animation.duration > 0) {
+            // Conservative first pass: the whole box destroy timeline.
+            // This can later be shortened to the actual solid-body release key.
+            this.node.emit('fall_support_wait', animation.duration + 0.034);
+        }
+
         this.playAdditionalAnimation(
             this.boxSpine,
             'destroy',
