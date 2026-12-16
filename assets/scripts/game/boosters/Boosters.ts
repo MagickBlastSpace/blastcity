@@ -1,7 +1,7 @@
 import { _decorator, Component, Node } from 'cc';
-import { Booster } from './Booster';
 import { UserData } from '../../data/UserData';
 import { UIBoosterActivationFrame } from '../../ui/game/UIBoosterActivationFrame';
+import { Booster } from './Booster';
 const { ccclass, property } = _decorator;
 
 @ccclass('Boosters')
@@ -97,26 +97,90 @@ export class Boosters extends Component {
                 this.consumeBooster("hammer");
 
                 break;
-            case "arrow":
-                this.node.emit("booster_activation", this.activeBooster, row, 4);
+            case "arrow": {
+                this.node.emit("booster_activation", this.activeBooster, row, col);
 
-                this.scheduleOnce(() => {
-                    this.rowExtraHit(field, row, col);
-                }, this.timeArrow);
+                const numCols = field.length > 0 ? field[0].length : 0;
 
+                const authoredHitTimes = [
+                    0.466667,
+                    0.6,
+                    0.7,
+                    1.133333,
+                    1.266667,
+                    1.366667,
+                    1.8,
+                    1.933333,
+                    2.033333
+                ];
+
+                const sweepStart = authoredHitTimes[0];
+                const sweepEnd = authoredHitTimes[authoredHitTimes.length - 1];
+
+                for(let i = 0; i < numCols; i++) {
+                    const hitTime = numCols === authoredHitTimes.length
+                        ? authoredHitTimes[i]
+                        : sweepStart + (sweepEnd - sweepStart) *
+                            (numCols > 1 ? i / (numCols - 1) : 0);
+
+                    this.scheduleOnce(() => {
+                        console.log('[BROOM] HIT', {
+                            row,
+                            col: i,
+                            time: hitTime
+                        });
+
+                        this.node.emit("extra_hit", row, i, true, 0);
+                    }, hitTime);
+                }
+
+                this.node.emit("respawn", 0);
                 this.consumeBooster("bow");
 
                 break;
-            case "cannon":
-                this.node.emit("booster_activation", this.activeBooster, 4, col);
+            }
+            case "cannon": {
+                this.node.emit("booster_activation", this.activeBooster, row, col);
 
-                this.scheduleOnce(() => {
-                    this.colExtraHit(field, row, col);
-                }, this.timeCannon);
+                const numRows = field.length;
 
+                const authoredHitTimes = [
+                    0.5,
+                    0.6,
+                    0.7,
+                    0.86667,
+                    0.96667,
+                    1.06667,
+                    1.16667,
+                    1.26667
+                ];
+
+                const sweepStart = authoredHitTimes[0];
+                const sweepEnd = authoredHitTimes[authoredHitTimes.length - 1];
+
+                for(let i = 0; i < numRows; i++) {
+                    const hitRow = numRows - 1 - i;
+
+                    const hitTime = numRows === authoredHitTimes.length
+                        ? authoredHitTimes[i]
+                        : sweepStart + (sweepEnd - sweepStart) * (numRows > 1 ? i / (numRows - 1) : 0);
+
+                    this.scheduleOnce(() => {
+                        console.log('[WAND CAST] HIT', {
+                            row: hitRow,
+                            col,
+                            time: hitTime
+                        });
+
+                        this.node.emit("extra_hit", hitRow, col, true, 0);
+                    }, hitTime);
+                }
+
+                this.node.emit("respawn", 0);
                 this.consumeBooster("cannon");
 
                 break;
+            }
         }
 
         this.deactivateAll();
@@ -127,7 +191,7 @@ export class Boosters extends Component {
         this.node.emit("extra_hit", row, col, false);
         this.node.emit("respawn", 0);
     }
-    
+
     rowExtraHit(field: Node[][], row: number, col: number) {
         const numCols: number = field.length > 0 ? field[0].length : 0;
 
