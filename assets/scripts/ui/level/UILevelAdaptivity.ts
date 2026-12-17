@@ -1,5 +1,6 @@
 import {
     _decorator,
+    Sprite,
     Layout,
     Node,
     screen,
@@ -161,8 +162,6 @@ export class UILevelAdaptivity extends UIAdaptivityBase {
 
         const x = 0.125 * h;
 
-        const y = ((0.140 * w) - (0.93 * x)) / 2;
-
         const fieldSize = 6 * x;
 
         const maxFieldWidth = Math.min( fieldSize, w * 0.68 );
@@ -224,33 +223,87 @@ export class UILevelAdaptivity extends UIAdaptivityBase {
             );
         }
 
-        const booSize = 0.93 * x;
-
-        const booScaleX = booSize / this.basicBoosterSize_Bottom_w;
-        const booScaleY = booSize / this.basicBoosterSize_Bottom_h;
-
-        this.sideBoosters.setScale(
-            new Vec3(booScaleX, booScaleY, 1)
-        );
-
-        const booLayoutSpacing = 0.2 * x;
-
-        this.sideBoostersLayout.spacingY = booLayoutSpacing;
-        this.sideBoostersLayout.updateLayout();
-
-        this.sideBoostersWidget.right = y;
-
-        const goalsScale = x / this.basicX_Landscape;
-
-        this.goals_Landscape.setScale(
-            new Vec3(goalsScale, goalsScale, 1)
-        );
-
-        const goalsLayoutSpacing = 0.4 * x;
-
-        this.goals_Layout.spacingY = goalsLayoutSpacing;
-        this.goals_Layout.updateLayout();
+        this.layoutBlastPanels();
         this.getComponent(UILevel)?.updateLandscapeGoalsLayout();
+    }
+
+    private layoutBlastPanels(): void {
+        const left = this.goals_Landscape;
+        const right = this.sideBoosters;
+        const hero = left.getChildByName('Zeus');
+        const goals = left.getChildByName('Goals');
+        const moves = left.getChildByName('MovesCount');
+        const back = goals?.getChildByName('Back');
+        const movesBack = moves?.getChildByName('Back');
+
+        if (hero && goals && moves && back && movesBack) {
+            // The visible goal background may be a child of the disabled Back sprite.
+            const art = back.children.find(child => child.name !== 'Panel' &&
+                child.active && child.getComponent(Sprite)?.enabled &&
+                (child.getComponent(UITransform)?.height ?? 0) >= 300);
+            const ref = art?.getComponent(UITransform);
+            const width = ref && art ? ref.width * Math.abs(art.scale.x) : 355;
+            const height = ref && art ? ref.height * Math.abs(art.scale.y) : 400;
+            const w = width > 0 ? width : 355;
+            const h = height > 0 ? height : 400;
+            for (const n of [goals, moves, back, movesBack]) {
+                n.getComponent(UITransform)?.setContentSize(w, h);
+            }
+            back.setPosition(0, 0, back.position.z);
+            movesBack.setPosition(0, 0, movesBack.position.z);
+            if (art) art.setPosition(0, 0, art.position.z);
+            const title = moves.getChildByName('Label');
+            if (title) title.setPosition(0, 0.41 * h, title.position.z);
+            const frame = moves.getChildByName('Frame');
+            if (frame) {
+                const widget = frame.getComponent(Widget);
+                if (widget) widget.enabled = false;
+                frame.setPosition(0, -0.07 * h, frame.position.z);
+            }
+            this.fitBlastStack(this.sidePanel_left, left, [hero, goals, moves], 60, 0.88, 0.84);
+        }
+
+        // Scene order is bottom to top, with SettingsButton first.
+        const items = right.children.filter(n => n.active).reverse();
+        if (items.length) this.fitBlastStack(this.sidePanel_right, right, items, 36, 0.90, 0.94);
+    }
+
+    private fitBlastStack(panel: Node, stack: Node, items: Node[], gap: number, fw: number, fh: number): void {
+        const box = panel.getComponent(UITransform);
+        const parent = stack.parent;
+        if (!box || !parent) return;
+        const dims = items.map(n => n.getComponent(UITransform));
+        if (dims.some(t => !t || t.width <= 0 || t.height <= 0)) return;
+        const widths = dims.map((t, i) => t!.width * Math.abs(items[i].scale.x));
+        const heights = dims.map((t, i) => t!.height * Math.abs(items[i].scale.y));
+        const width = Math.max(...widths);
+        const height = heights.reduce((a, b) => a + b, 0) + gap * (items.length - 1);
+        const scale = Math.min(box.width * Math.abs(panel.worldScale.x) * fw / width,
+            box.height * Math.abs(panel.worldScale.y) * fh / height);
+        if (!Number.isFinite(scale) || scale <= 0) return;
+        const ancestors: Node[] = [];
+        for (let n: Node | null = parent; n && n !== this.node; n = n.parent) ancestors.push(n);
+        for (const n of ancestors.reverse()) {
+            const widget = n.getComponent(Widget);
+            if (widget?.enabled) widget.updateAlignment();
+        }
+        const sx = Math.abs(parent.worldScale.x);
+        const sy = Math.abs(parent.worldScale.y);
+        if (!sx || !sy) return;
+        const layout = stack.getComponent(Layout);
+        if (layout) layout.enabled = false;
+        stack.getComponent(UITransform)?.setContentSize(width, height);
+        stack.setScale(scale / sx, scale / sy, 1);
+        const center = box.convertToWorldSpaceAR(new Vec3(
+            (0.5 - box.anchorX) * box.width, (0.5 - box.anchorY) * box.height, 0));
+        stack.setWorldPosition(center.x, center.y, stack.worldPosition.z);
+        let top = height / 2;
+        items.forEach((item, i) => {
+            const t = dims[i]!;
+            item.setPosition((t.anchorX - 0.5) * widths[i],
+                top - (1 - t.anchorY) * heights[i], item.position.z);
+            top -= heights[i] + gap;
+        });
     }
 
     private refreshPortrait(w: number, h: number): void {
@@ -352,6 +405,13 @@ export class UILevelAdaptivity extends UIAdaptivityBase {
         this.getComponent(UILevel)?.updateLandscapeGoalsLayout();
     }
 
+    private getPortraitSquareness(): number {
+        const { width, height } = view.getVisibleSize();
+        if (height <= 0 || width > height) return 0;
+        const t = Math.max(0, Math.min(1, (width / height - 0.72) / 0.24));
+        return t * t * (3 - 2 * t);
+    }
+
     private refreshPortraitBoosters(panel: UITransform): void {
         const layout = this.bottomBoostersLayout;
         const container = layout?.node;
@@ -408,9 +468,10 @@ export class UILevelAdaptivity extends UIAdaptivityBase {
         const gap = Math.max(8, panel.width * 0.035);
         const horizontalPadding = panel.width * 0.04;
 
+        const compact = this.getPortraitSquareness();
         const diameter = Math.min(
             (panel.width - horizontalPadding * 2 - gap * 4) / 5,
-            panel.height * 0.75
+            panel.height * (0.75 - 0.05 * compact)
         );
 
         const step = diameter + gap;
@@ -444,7 +505,7 @@ export class UILevelAdaptivity extends UIAdaptivityBase {
             button.setScale(visualScale, visualScale, 1);
 
             const x = (i - (buttons.length - 1) / 2) * step;
-            const y = panel.height * 0.07;
+            const y = panel.height * 0.07 * (1 - compact);
 
             button.setWorldPosition(panel.convertToWorldSpaceAR(new Vec3(x, y, 0)));
         }
@@ -545,13 +606,19 @@ export class UILevelAdaptivity extends UIAdaptivityBase {
         }
 
         const horizontalMargin = availableWidth * 0.05;
-        const verticalMargin = availableHeight * 0.04;
+        // Reserve space for the board frame before height becomes the limiting factor.
+        const visible = view.getVisibleSize();
+        const ratio = visible.width / Math.max(visible.height, 1);
+        const fieldGapBlend = Math.max(0, Math.min(1, (ratio - 0.56) / 0.04));
+        const compact = fieldGapBlend * fieldGapBlend * (3 - 2 * fieldGapBlend);
+        // Leave extra space for the raised top edge of the board art.
+        const verticalMargin = availableHeight * (0.04 + 0.02 * compact);
 
         const maxWidth = availableWidth - horizontalMargin * 2;
         const maxHeight = availableHeight - verticalMargin * 2;
 
         const centerX = (left.x + right.x) / 2;
-        const centerY = (top.y + bottom.y) / 2;
+        const centerY = (top.y + bottom.y) / 2 - availableHeight * 0.009 * compact;
 
         const centraitor = this.field.getComponent(Centraitor);
 
@@ -735,6 +802,22 @@ export class UILevelAdaptivity extends UIAdaptivityBase {
             stickCenterX,
             edgeLocal.y + overlap,
             stick.position.z
+        );
+    }
+
+    private centerNodeInPanel(node: Node, panel: Node): void {
+        if(!node?.parent || !panel) return;
+
+        const parentTransform = node.parent.getComponent(UITransform);
+        if(!parentTransform) return;
+
+        const panelCenter = panel.worldPosition;
+        const targetInParent = parentTransform.convertToNodeSpaceAR(panelCenter);
+
+        node.setPosition(
+            targetInParent.x,
+            node.position.y,
+            node.position.z
         );
     }
 }
