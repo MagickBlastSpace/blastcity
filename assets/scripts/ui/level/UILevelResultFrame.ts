@@ -147,9 +147,13 @@ export class UILevelResultFrame extends UIPopupFrameBase {
 		this.briefing.node.on('fail', () => this.fail());
 	}
 
-	refresh(isSuccess: boolean, goldEarned: number) {
+    public resetFailureForNewAttempt(): void {
         this.isFailTransitionLocked = false;
         this.isFailCounted = false;
+    }
+
+	refresh(isSuccess: boolean, goldEarned: number) {
+        this.resetFailureForNewAttempt();
 
 		this.isSuccess = isSuccess;
 

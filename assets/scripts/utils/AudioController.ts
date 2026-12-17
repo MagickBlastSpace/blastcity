@@ -67,7 +67,10 @@ export class AudioController extends Component {
         });
     }
 
+    private requestedTrack = 'gameplay';
+
     private playMusic(soundtrackName: string) {
+        this.requestedTrack = soundtrackName;
         if (!this.isMusic) return;
     
         // Stop current music before changing tracks
@@ -91,6 +94,7 @@ export class AudioController extends Component {
             bundle.load(soundtrackName, AudioClip, (err, audio) => {
                 if (!err) {
                     this.musicCache.set(soundtrackName, audio);
+                    if (!this.isMusic || this.requestedTrack !== soundtrackName) return;
                     this.soundtrackSource.clip = audio;
                     this.soundtrackSource.play();
                 }
@@ -156,33 +160,35 @@ export class AudioController extends Component {
     }
 
     /* Settings */
+    private restoredVolume(value: number): number {
+        return Number.isFinite(value) && value > 0 ? Math.min(value, 1) : 0.5;
+    }
+
     switchMusic() {
-        this.isMusic = !this.isMusic;
-        if (!this.isMusic && this.soundtrackSource.playing) {
-            this.soundtrackSource.stop();
-
-            UserData.instance.setLastMusicVolume(this.soundtrackSource.volume);
-
+        if (this.isMusic) {
+            const volume = this.soundtrackSource.volume;
+            if (volume > 0) UserData.instance.setLastMusicVolume(volume);
             this.setMusicVolume(0);
-        } else {
-            this.soundtrackSource.play();
-
-            this.setMusicVolume(UserData.instance.getLastMusicVolume());
+            if (this.soundtrackSource.playing) this.soundtrackSource.stop();
+            return;
         }
+
+        this.setMusicVolume(this.restoredVolume(UserData.instance.getLastMusicVolume()));
+        this.playMusic(this.requestedTrack);
     }
 
-    switchSfx() { 
-        this.isSfx = !this.isSfx; 
-
-        if(!this.isSfx) {
-            UserData.instance.setLastSfxVolume(this.uiSource.volume);
-
+    switchSfx() {
+        if (this.isSfx) {
+            const volume = this.uiSource.volume;
+            if (volume > 0) UserData.instance.setLastSfxVolume(volume);
             this.setSfxVolume(0);
+            return;
         }
-        else {
-            this.setSfxVolume(UserData.instance.getLastSfxVolume());
-        }
+
+        this.setSfxVolume(this.restoredVolume(UserData.instance.getLastSfxVolume()));
+        this.playClick();
     }
+
     switchVibration() { this.isVibration = !this.isVibration; }
     isMusicEnabled() { return this.isMusic; }
     isSfxEnabled() { return this.isSfx; }

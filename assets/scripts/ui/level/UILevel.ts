@@ -187,6 +187,7 @@ export class UILevel extends UIFrameBase {
     }
 
     init() {
+        this.levelResult.resetFailureForNewAttempt();
         this.isRewarding = false;
         this.isWinRewardActive = false;
         this.rewardGoal = null;
