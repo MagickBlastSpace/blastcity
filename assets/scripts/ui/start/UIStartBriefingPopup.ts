@@ -1,6 +1,7 @@
+import { fitGamePopupCard } from '../GamePopupCardLayout';
 declare const gamepush: any;
 
-import { _decorator, Button, Label, Node, Sprite, SpriteFrame } from 'cc';
+import { _decorator, Button, Label, Node, Sprite, SpriteFrame, ProgressBar, Color, view } from 'cc';
 import { GameData, GoalData } from '../../data/GameData';
 import { SaveData } from '../../data/SaveData';
 import { UserData } from '../../data/UserData';
@@ -167,13 +168,93 @@ export class UIStartBriefingPopup extends UIPopupFrameBase {
             UserData.instance.isSuperdiscoballAvailable();
 
         this.superdisco.refresh();
+        this.syncBriefingAction();
+        this.fitBriefing();
+    }
+
+    private fitBriefing() {
+        const fit = this.contentNode.parent;
+        if (!fit || fit.name !== 'BriefingFit') return;
+        const { width, height } = view.getVisibleSize();
+        const sx = Math.abs(this.node.worldScale.x);
+        const sy = Math.abs(this.node.worldScale.y);
+        if (!sx || !sy || width <= 0 || height <= 0) return;
+        const layout = fitGamePopupCard(this.contentNode, width, height, {
+            bottom: this.contentNode.getChildByName('Event'), briefing: true,
+        });
+        fit.setScale(layout.scale / sx, layout.scale / sy, 1);
+        fit.setPosition(0, layout.centerY * layout.scale / sy, 0);
+    }
+
+    private lastStars = -1;
+    lateUpdate() {
+        const bar = this.contentNode.getChildByPath('Event/Afina/ProgressBar')?.getComponent(ProgressBar);
+        if (bar) {
+            const stars = Math.round(bar.progress * 3);
+            if (stars !== this.lastStars) {
+                this.lastStars = stars;
+                for (let k = 1; k <= 3; k++) {
+                    bar.node.getChildByName('On' + k).active = k <= stars;
+                    bar.node.getChildByName('Off' + k).active = k > stars;
+                }
+            }
+        }
+        this.fitBriefing();
+    }
+
+
+    private fitGoalIcons() {
+        const row = this.goalsFailNode.getChildByName('Layout');
+        if (!row) return;
+        const count = this.goalItems.filter(item => item.node.active).length;
+        const width = Math.max(1, count * 130 + (count - 1) * 32 + 60);
+        const scale = Math.min(1.17, 735 / width);
+        row.setScale(scale, scale, 1);
+    }
+
+    private syncBriefingAction() {
+        const label = this.playBtn.node.getChildByName('Label')?.getComponent(Label);
+        if (label) {
+            label.fontSize = this.isFail ? 62 : 83;
+            label.lineHeight = this.isFail ? 68 : 90;
+            label.string = this.l10n.getLabelByKey(this.isFail ? 'combat.briefRetry' : 'StartFrame.Play');
+        }
+        const title = this.goalsFailNode.getChildByName('Label');
+        if (title) title.active = this.isFail;
+        const gift = this.contentNode.getChildByPath('Event/Afina/Label')?.getComponent(Label);
+        if (gift) gift.string = this.l10n.getLabelByKey('combat.magicGift');
+        this.goalItems.forEach((item, index) => {
+            const count = item.node.getChildByName('StartCount');
+            if (count) count.active = false;
+            if (this.isFail) return;
+            const goal = GameData.instance.getCurrentLevel().goals[index];
+            if (!goal || goal.id === 'common') { item.node.active = false; return; }
+            item.refresh(goal);
+            item.isFailed.active = item.isComplete.active = false;
+            const node = count || new Node('StartCount');
+            if (!count) {
+                node.layer = item.node.layer;
+                item.node.addChild(node);
+                node.setPosition(54, -65, 0);
+            }
+            node.active = true;
+            const value = node.getComponent(Label) || node.addComponent(Label);
+            value.font = this.levelLabel.font;
+            value.fontSize = 55;
+            value.lineHeight = 63;
+            value.enableOutline = true;
+            value.outlineWidth = 5;
+            value.outlineColor = new Color(51, 30, 82, 255);
+            value.string = String(goal.count);
+        });
+        this.fitGoalIcons();
     }
 
     show() {
         this.isFail = false;
 
-        this.bgNode.active = true;
-        this.goalsFailNode.active = false;
+        this.bgNode.active = false;
+        this.goalsFailNode.active = true;
 
         super.show();
 
@@ -185,6 +266,7 @@ export class UIStartBriefingPopup extends UIPopupFrameBase {
         this.refreshLevelInfo();
 
         this.isFail = true;
+        this.syncBriefingAction();
 
         this.bgNode.active = false;
         this.goalsFailNode.active = true;
@@ -200,6 +282,7 @@ export class UIStartBriefingPopup extends UIPopupFrameBase {
                 this.goalItems[i].refresh(goalData);
             }
         }
+        this.fitGoalIcons();
     }
 
 

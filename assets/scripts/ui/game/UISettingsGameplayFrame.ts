@@ -1,3 +1,4 @@
+import { UILevelExitPopup } from '../level/UILevelExitPopup';
 import { _decorator, Node, Button, UITransform, view } from 'cc';
 import { UIPopupFrameBase } from '../UIPopupFrameBase';
 import { AudioController } from '../../utils/AudioController';
@@ -80,6 +81,7 @@ export class UISettingsGameplayFrame extends UIPopupFrameBase {
 
 
     onCloseBtnClick() {
+        this.exitRequest++;
         this.hide();
     }
 
@@ -95,13 +97,16 @@ export class UISettingsGameplayFrame extends UIPopupFrameBase {
         this.refresh();
     }
 
-    onExitBtnClick() {
-        this.levelResult.fail();
+    private exitRequest = 0;
 
-        this.hide();
+    onExitBtnClick() {
+        const request = ++this.exitRequest;
+        UILevelExitPopup.open(this.node, () => this.hideClean(),
+            () => this.levelResult.exitLevel(), () => request === this.exitRequest);
     }
 
     show() {
+        this.exitRequest++;
         this.sealElapsed = 0;
         super.show();
         this.layoutSealMenu();

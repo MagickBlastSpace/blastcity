@@ -1,10 +1,10 @@
+import { fitGamePopupCard } from '../GamePopupCardLayout';
 declare const gamepush: any;
 
-import { _decorator, Component, Node, Label, Button, assetManager, Sprite, SpriteFrame } from 'cc';
+import { _decorator, Button, Component, Label, Node, Sprite, view } from 'cc';
 import { MovesShopStageData } from '../../data/GameData';
-import { MovesShop } from '../../game/boosters/MovesShop';
-import { Level } from '../../game/Level';
 import { UserData } from '../../data/UserData';
+import { MovesShop } from '../../game/boosters/MovesShop';
 import { Localization } from '../../utils/Localization';
 import { UIMiniShopPopup } from '../shop/UIMiniShopPopup';
 const { ccclass, property } = _decorator;
@@ -57,10 +57,16 @@ export class UILevelMovesShop extends Component {
 
         this.activateBpBtn.node.on(Button.EventType.CLICK, this.onActivateBpBtnClick, this);
 
-        this.loadAsstets();
+        this.lateUpdate();
     }
 
     refresh() {
+        const loc = Localization.instance;
+        this.node.getChildByName('Header')!.getChildByName('Label')!.getComponent(Label)!.string = loc.getLabelByKey('combat.outTitle');
+        this.buyBtn.node.getChildByName('ContinueTitle')!.getComponent(Label)!.string = loc.getLabelByKey('combat.resumeGame');
+        const count = this.node.getChildByName('PanelCommon')!.getChildByName('Count')!.getComponent(Label)!;
+        count.string = this.movesShop.isMovesShopAvailable() ? '+' + this.movesShop.getTotalMovesCount() : '';
+        this.showAdBtn.node.active = false;
         this.goldLabel.string = UserData.instance.getResource("gold");
 
         this.bp_mini.active = !UserData.instance.getIsPremium();
@@ -70,7 +76,7 @@ export class UILevelMovesShop extends Component {
 
             const totalMoves = this.movesShop.getTotalMovesCount();
 
-            this.stageDataLabel.string = Localization.instance.getLabelByKey("combat.failbuy") + " " + totalMoves + " " + Localization.instance.getLabelByKey("combat.failmoves"); 
+            this.stageDataLabel.string = Localization.instance.getLabelByKey("combat.failbuy") + " " + totalMoves + " " + Localization.instance.getLabelByKey("combat.failmoves");
 
             this.additinalStageDataLabel.string = "";
             if(this.isAdditionalDataAvailable(this.data)) {
@@ -104,7 +110,6 @@ export class UILevelMovesShop extends Component {
         return data.rockets !== 0 || data.bombs !== 0 || data.discoballs !== 0;
     }
 
-
     onBuyBtnClick() {
         let isSuccess = this.movesShop.buyStage();
 
@@ -124,10 +129,11 @@ export class UILevelMovesShop extends Component {
     }
 
     onCloseBtnClick() {
-        if(this.state === 0) {
+        if (this.state === 0) {
+            this.state = 1;
             this.node.emit("show_panel_lose_progress");
 
-            this.state = this.state + 1;
+
         }
         else {
             this.node.emit("close");
@@ -146,35 +152,31 @@ export class UILevelMovesShop extends Component {
         this.refresh();
     }
 
-
     setBasicState() {
         this.state = 0;
     }
 
+    lateUpdate() {
+        const { width, height } = view.getVisibleSize();
+        if (width <= 0 || height <= 0) return;
 
-    loadAsstets() {
-        assetManager.loadBundle("start", (err, bundle) => {
-            if (err) {
-                console.error(`Failed to load bundle: start`, err);
-                return;
-            }
+        const frame = this.node.parent?.parent;
+        const parentScaleX = Math.abs(frame?.worldScale.x ?? 1);
+        const parentScaleY = Math.abs(frame?.worldScale.y ?? 1);
 
-            console.log(`Successfully loaded bundle: start"`);
+        if (parentScaleX <= 0 || parentScaleY <= 0) return;
 
-
-            bundle.load("fail_owl/spriteFrame", SpriteFrame, (err, spriteFrame) => {
-                if (err) {
-                    console.error(`Failed to load prefab: fail_owl`, err);
-                    return;
-                }
-
-                console.log(`Successfully loaded prefab: fail_owl`);
-
-                this.picture_1.spriteFrame = spriteFrame;
-                this.picture_2.spriteFrame = spriteFrame;
-            });
+        const fit = fitGamePopupCard(this.node, width, height, {
+            top: this.node.getChildByName('Gold'),
+            bottom: this.bp_mini,
         });
+
+        this.node.setScale(
+            fit.scale / parentScaleX,
+            fit.scale / parentScaleY,
+            1
+        );
+
+        this.node.setPosition(0, fit.centerY * fit.scale / parentScaleY, 0);
     }
 }
-
-
