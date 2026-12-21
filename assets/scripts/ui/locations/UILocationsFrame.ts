@@ -9,7 +9,9 @@ import {
     ScrollView,
     SpriteFrame,
     UITransform,
-    Vec2
+    Vec2,
+    Vec3,
+    Widget
 } from 'cc';
 
 import { UserData } from '../../data/UserData';
@@ -49,25 +51,11 @@ export class UILocationsFrame extends UIFrameBase {
 
     private cardNodes: Node[] = [];
 
-    private readonly desktopCardScale = 0.78;
-
-    private readonly mobileCardWidthFill = 0.82;
-    private readonly mobileCardHeightFill = 0.84;
-
-    private currentCardScale = this.desktopCardScale;
-
-    private readonly columnGap = 120;
-    private readonly rowGap = 120;
-
-    private readonly topPadding = 80;
-
-    private readonly mobileBottomPadding = 550;
-    private readonly defaultBottomPadding = 380;
-    private readonly desktopBottomPadding = 220;
-
-    private readonly mobileCardOffsetY = 230;
-    private readonly tabletCardOffsetY = 120;
-    private readonly desktopCardOffsetY = 20;
+    private currentCardScale = 1;
+    private rowGap = 60;
+    private topPadding = 60;
+    private bottomPadding = 60;
+    private viewportSignature = '';
 
     private bigGraphicsBundlePromise: Promise<AssetManager.Bundle> | null = null;
 
@@ -89,6 +77,7 @@ export class UILocationsFrame extends UIFrameBase {
         boolean | null = null;
 
     onEnable() {
+        this.viewportSignature = '';
         if (typeof window !== 'undefined') {
             this.boundResize = () => {
                 this.scheduleOnce(() => {
@@ -219,35 +208,102 @@ export class UILocationsFrame extends UIFrameBase {
         return this.preparePromise;
     }
 
-    private calculateCardScale(
-        cardTransform: UITransform,
-        viewTransform: UITransform
-    ): number {
-
-        const isMobile = typeof window !== 'undefined' &&  window.innerWidth < 768;
-
-        if(!isMobile) {
-            return this.desktopCardScale;
+    // Use the real Cocos layout, not CSS window width. The navigation panel
+    // determines the visible central column in both orientations.
+    private refreshSagaViewport(): number {
+        const root = this.node.getComponent(UITransform);
+        const scroll = this.scrollView?.node;
+        const viewport = this.scrollView?.view?.node;
+        const background = this.node.getChildByName('Background');
+        const header = this.node.getChildByName('Header');
+        const nav = this.node.parent?.getChildByName('MainMenuButtonsPanel');
+        const navTransform = nav?.getComponent(UITransform);
+        if (!root || !scroll || !viewport || !header || root.width <= 0 || root.height <= 0) {
+            return this.currentCardScale;
         }
 
-        const scaleByWidth =
-            (
-                viewTransform.width *
-                this.mobileCardWidthFill
-            ) /
-            cardTransform.width;
+        const top = root.height * (1 - root.anchorY);
+        const rootBottom = -root.height * root.anchorY;
+        let bottom = rootBottom;
+        let width = root.width;
+        let centerX = root.width * (0.5 - root.anchorX);
 
-        const scaleByHeight =
-            (
-                viewTransform.height *
-                this.mobileCardHeightFill
-            ) /
-            cardTransform.height;
+        if (navTransform && nav?.activeInHierarchy && navTransform.width > 0) {
+            const navTopY = navTransform.height * (1 - navTransform.anchorY);
+            const left = root.convertToNodeSpaceAR(navTransform.convertToWorldSpaceAR(
+                new Vec3(-navTransform.width * navTransform.anchorX, navTopY, 0)
+            ));
+            const right = root.convertToNodeSpaceAR(navTransform.convertToWorldSpaceAR(
+                new Vec3(navTransform.width * (1 - navTransform.anchorX), navTopY, 0)
+            ));
+            width = Math.min(root.width, Math.abs(right.x - left.x));
+            centerX = (left.x + right.x) / 2;
+            if (left.y > rootBottom && left.y < top - 300) bottom = left.y;
+        }
 
-        return Math.min(
-            scaleByWidth,
-            scaleByHeight
-        );
+        const usableHeight = Math.max(1, top - bottom);
+        // 1500 is the card canvas height; 226 + 26 reserve the title.
+        const scale = Math.max(0.01, Math.min(width * 0.94 / 1150, usableHeight * 0.97 / 1752));
+        const headerHeight = 600 * 546 / 1446 * scale;
+        const scrollTop = top - headerHeight - 14 * scale;
+        
+        const navBackground =
+            this.node.parent?.getChildByName('MainBtnsFrame');
+
+        const navBackgroundTransform =
+            navBackground?.getComponent(UITransform);
+
+        if (navBackgroundTransform && navBackground?.activeInHierarchy) {
+            const edge = root.convertToNodeSpaceAR(
+                navBackgroundTransform.convertToWorldSpaceAR(
+                    new Vec3(
+                        0,
+                        navBackgroundTransform.height *
+                            (1 - navBackgroundTransform.anchorY),
+                        0
+                    )
+                )
+            );
+
+            if (edge.y >= rootBottom && edge.y < scrollTop) {
+                bottom = edge.y;
+            }
+        }
+
+        const scrollHeight = Math.max(1, scrollTop - bottom);
+
+
+        const place = (node: Node | null, x: number, y: number, w: number, h: number) => {
+            if (!node) return;
+            const widget = node.getComponent(Widget);
+            if (widget) widget.enabled = false;
+            node.getComponent(UITransform)?.setContentSize(w, h);
+            node.setPosition(x, y, node.position.z);
+        };
+        place(background, centerX, (top + rootBottom) / 2, width, root.height);
+        place(scroll, centerX, (scrollTop + bottom) / 2, width, scrollHeight);
+        place(viewport, 0, 0, width, scrollHeight);
+        header.setScale(scale, scale, 1);
+        header.setPosition(centerX, top - headerHeight / 2 - 7 * scale, header.position.z);
+        place(this.node.getChildByName('SagaHeaderShade'), centerX, scrollTop - 60 * scale, width, 120 * scale);
+        place(this.node.getChildByName('SagaHeaderSeam'), centerX, scrollTop, width, 15 * scale);
+        return scale;
+    }
+
+    lateUpdate() {
+        const root = this.node.getComponent(UITransform);
+        const nav = this.node.parent?.getChildByName('MainMenuButtonsPanel');
+        const nt = nav?.getComponent(UITransform);
+        if (!root) return;
+        const signature = [
+            root.width, root.height, nt?.width, nt?.height,
+            nav?.position.x, nav?.position.y, nav?.scale.x, nav?.scale.y,
+            nav?.activeInHierarchy
+        ].join('|');
+        if (signature === this.viewportSignature) return;
+        this.viewportSignature = signature;
+        this.updateCardsLayout();
+        if (this.cardsCreated) this.scrollToCurrentLocation();
     }
 
 
@@ -327,23 +383,9 @@ export class UILocationsFrame extends UIFrameBase {
             const spriteFrame =
                 this.locationSpriteFrames[index];
 
-            if(spriteFrame) {
-
-                card.setup(
-                    index + 1,
-                    startLevel,
-                    endLevel,
-                    spriteFrame
-                );
-            }
-            else {
-                cardsToLoad.push({
-                    index,
-                    cardNode,
-                    card,
-                    startLevel,
-                    endLevel
-                });
+            card.setup(index + 1, startLevel, endLevel, spriteFrame ?? null);
+            if (!spriteFrame) {
+                cardsToLoad.push({index, cardNode, card, startLevel, endLevel});
             }
         }
 
@@ -449,7 +491,7 @@ export class UILocationsFrame extends UIFrameBase {
         const legacyPath =
             `back${locationIndex}/spriteFrame`;
 
-        // Для новых локаций 1–7 используем только облегчённые изображения карточек
+        // Р”Р»СЏ РЅРѕРІС‹С… Р»РѕРєР°С†РёР№ 1вЂ“7 РёСЃРїРѕР»СЊР·СѓРµРј С‚РѕР»СЊРєРѕ РѕР±Р»РµРіС‡С‘РЅРЅС‹Рµ РёР·РѕР±СЂР°Р¶РµРЅРёСЏ РєР°СЂС‚РѕС‡РµРє
         if(locationIndex <= 7) {
 
             const cardPath =
@@ -485,7 +527,7 @@ export class UILocationsFrame extends UIFrameBase {
             }
         }
 
-        // Локации 8–19 пока используют старые backN
+        // Р›РѕРєР°С†РёРё 8вЂ“19 РїРѕРєР° РёСЃРїРѕР»СЊР·СѓСЋС‚ СЃС‚Р°СЂС‹Рµ backN
         return await new Promise<SpriteFrame>(
             (resolve, reject) => {
 
@@ -506,234 +548,59 @@ export class UILocationsFrame extends UIFrameBase {
         );
     }
 
-    private getLocationLayoutMode(): 'mobile' | 'tablet' | 'desktop' {
-        const width = this.scrollView?.view?.getComponent(UITransform)?.width ?? 0;
-        const height = this.scrollView?.view?.getComponent(UITransform)?.height ?? 0;
 
-        if(width <= 0 || height <= 0) {
-            return 'desktop';
-        }
 
-        const ratio = width / height;
 
-        if(ratio < 0.7) {
-            return 'mobile';
-        }
-
-        if(ratio < 1.5) {
-            return 'tablet';
-        }
-
-        return 'desktop';
-    }
 
     private scrollToCurrentLocation() {
-        if(
-            !this.scrollView ||
-            !this.scrollView.view ||
-            this.cardNodes.length === 0
-        ) {
-            return;
-        }
-
-        const currentLocation = Math.min(
-            this.chest.getProgressStage(),
-            this.cardNodes.length - 1
-        );
-
-        const columns = this.getColumnsCount();
-        const rows = Math.ceil(this.cardNodes.length / columns);
-        const currentRow = Math.floor(currentLocation / columns);
-        const reversedRow = rows - 1 - currentRow;
-
-        const firstCardTransform = this.cardNodes[0].getComponent(UITransform);
-        const contentTransform = this.content.getComponent(UITransform);
+        if (!this.scrollView?.view || !this.cardNodes.length) return;
         const viewTransform = this.scrollView.view.getComponent(UITransform);
-
-        if(
-            !firstCardTransform ||
-            !contentTransform ||
-            !viewTransform
-        ) {
-            return;
-        }
-
-        const cardScale = this.currentCardScale;
-        const cardHeight = firstCardTransform.height * cardScale;
-
-        const targetCenterFromTop =
-            this.topPadding +
-            cardHeight / 2 +
-            reversedRow * (cardHeight + this.rowGap);
-
-        const layoutMode = this.getLocationLayoutMode();
-
-        let cardOffsetY = this.desktopCardOffsetY;
-
-        if(layoutMode === 'mobile') {
-            cardOffsetY = this.mobileCardOffsetY;
-        }
-        else if(layoutMode === 'tablet') {
-            cardOffsetY = this.tabletCardOffsetY;
-        }
-
-        let offsetY =
-            targetCenterFromTop -
-            viewTransform.height / 2 +
-            cardOffsetY;
-
-        const maxOffsetY = Math.max(
-            0,
-            contentTransform.height - viewTransform.height
-        );
-
-        offsetY = Math.max(
-            0,
-            Math.min(offsetY, maxOffsetY)
-        );
-
-        this.scrollView.scrollToOffset( new Vec2(0, offsetY), 0 );
+        const contentTransform = this.content.getComponent(UITransform);
+        const first = this.cardNodes[0].getComponent(UITransform);
+        if (!viewTransform || !contentTransform || !first) return;
+        const index = Math.max(0, Math.min(this.chest.getProgressStage(), this.cardNodes.length - 1));
+        const cardHeight = first.height * this.currentCardScale;
+        const center = this.topPadding + cardHeight / 2
+            + (this.cardNodes.length - 1 - index) * (cardHeight + this.rowGap);
+        const max = Math.max(0, contentTransform.height - viewTransform.height);
+        const offset = Math.max(0, Math.min(max, center - viewTransform.height / 2));
+        this.scrollView.stopAutoScroll();
+        this.scrollView.scrollToOffset(new Vec2(0, offset), 0);
     }
 
-    private getColumnsCount(): number {
-
-        // Показываем Locations в один столбец на телефоне, планшете и десктопе.
-        return 1;
 
 
-        // Старый вариант: 2 столбца на планшете/десктопе, 1 столбец на телефоне.
-        //
-        // if(typeof window !== 'undefined') {
-        //
-        //     const isTabletOrDesktop =
-        //         window.innerWidth >= 768 &&
-        //         window.innerHeight >= 600;
-        //
-        //     return isTabletOrDesktop ? 2 : 1;
-        // }
-        //
-        // return 1;
-    }
+
+
 
 
     private updateCardsLayout() {
-
-        if(
-            !this.content ||
-            !this.scrollView ||
-            this.cardNodes.length === 0
-        ) {
-            return;
-        }
-
-        const columns = this.getColumnsCount();
-
-        const firstCardTransform = this.cardNodes[0].getComponent(UITransform);
-
+        const scale = this.refreshSagaViewport();
+        if (!this.content || !this.scrollView?.view || !this.cardNodes.length) return;
+        const first = this.cardNodes[0].getComponent(UITransform);
         const contentTransform = this.content.getComponent(UITransform);
-
-        const viewTransform = this.scrollView.view ?.getComponent(UITransform);
-
-        if( !firstCardTransform || !contentTransform || !viewTransform  ) {
-            return;
+        const viewTransform = this.scrollView.view.getComponent(UITransform);
+        if (!first || !contentTransform || !viewTransform) return;
+        const widget = this.content.getComponent(Widget);
+        if (widget) widget.enabled = false;
+        this.currentCardScale = scale;
+        const cardHeight = first.height * scale;
+        this.rowGap = 65 * scale;
+        // A little more padding at both ends allows the first and last cards
+        // to be centered in the viewport as well.
+        this.topPadding = this.bottomPadding = Math.max(28 * scale, (viewTransform.height - cardHeight) / 2);
+        for (let index = 0; index < this.cardNodes.length; index++) {
+            const card = this.cardNodes[index];
+            card.setScale(scale, scale, 1);
+            card.setPosition(0, -this.topPadding - cardHeight / 2
+                - (this.cardNodes.length - 1 - index) * (cardHeight + this.rowGap), 0);
         }
-
-        const cardScale =
-            this.calculateCardScale(
-                firstCardTransform,
-                viewTransform
-            );
-
-        this.currentCardScale = cardScale;
-
-        for(const cardNode of this.cardNodes) {
-
-            cardNode.setScale(
-                cardScale,
-                cardScale,
-                1
-            );
-        }
-
-        const cardWidth = firstCardTransform.width * cardScale;
-
-        const cardHeight = firstCardTransform.height * cardScale;
-
-        const rows =
-            Math.ceil(
-                this.cardNodes.length / columns
-            );
-
-        for(
-            let index = 0;
-            index < this.cardNodes.length;
-            index++
-        ) {
-
-            const row =
-                Math.floor(index / columns);
-
-            const column =
-                index % columns;
-
-            let x = 0;
-
-            if(columns === 2) {
-
-                const totalRowWidth =
-                    cardWidth * 2 +
-                    this.columnGap;
-
-                const firstColumnX =
-                    -totalRowWidth / 2 +
-                    cardWidth / 2;
-
-                x =
-                    firstColumnX +
-                    column *
-                    (cardWidth + this.columnGap);
-            }
-
-            const reversedRow = rows - 1 - row;
-
-            const y =
-                -this.topPadding
-                - cardHeight / 2
-                - reversedRow * (cardHeight + this.rowGap);
-
-            this.cardNodes[index].setPosition(
-                x,
-                y,
-                0
-            );
-        }
-
-        const layoutMode = this.getLocationLayoutMode();
-
-        let bottomPadding = this.desktopBottomPadding;
-
-        if(layoutMode === 'mobile') {
-            bottomPadding = this.mobileBottomPadding;
-        }
-        else if(layoutMode === 'tablet') {
-            bottomPadding = this.defaultBottomPadding;
-        }
-
-        const contentHeight =
-            this.topPadding +
-            rows * cardHeight +
-            Math.max(0, rows - 1) * this.rowGap +
-            bottomPadding;
-
-        contentTransform.setContentSize(
-            contentTransform.width,
-            contentHeight
-        );
-
-        console.log(
-            `[LOCATIONS] Layout: ${columns} columns, ${rows} rows`
-        );
+        const height = this.topPadding + this.bottomPadding + this.cardNodes.length * cardHeight
+            + Math.max(0, this.cardNodes.length - 1) * this.rowGap;
+        contentTransform.setContentSize(viewTransform.width, height);
+        this.content.setPosition(0, this.content.position.y, this.content.position.z);
     }
+
 
     private getBigGraphicsBundle(): Promise<AssetManager.Bundle> {
 

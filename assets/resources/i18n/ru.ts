@@ -159,11 +159,12 @@ export const languages = {
   "locations": {
     "title": "Сага",
     "chapter": "Глава",
+    "chapterNames": { "3": "У домика ведьмы" },
     "unlocked": "Глава открыта!",
     "continue": "Продолжить",
     "levels": "Уровни",
-    "royalLeagueUnlocked": "Королевская лига открыта!",
-    "royalLeague": "Королевская лига",
+    "royalLeagueUnlocked": "Лига волшебства открыта!",
+    "royalLeague": "Лига волшебства",
     "royalLeagueLevels": "Уровни 1–120"
   },
   "misc": {

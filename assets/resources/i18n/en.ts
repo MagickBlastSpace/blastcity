@@ -159,11 +159,12 @@ export const languages = {
   "locations": {
     "title": "Saga",
     "chapter": "Chapter",
+    "chapterNames": { "3": "At the Witch’s Cottage" },
     "unlocked": "Chapter unlocked!",
     "continue": "Continue",
     "levels": "Levels",
-    "royalLeagueUnlocked": "Royal League unlocked!",
-    "royalLeague": "Royal League",
+    "royalLeagueUnlocked": "Magic League unlocked!",
+    "royalLeague": "Magic League",
     "royalLeagueLevels": "Levels 1–120"
   },
   "misc": {
