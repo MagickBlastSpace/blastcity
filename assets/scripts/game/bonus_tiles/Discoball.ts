@@ -1,4 +1,4 @@
-import { _decorator, instantiate, isValid, Node, sp, Sprite, SpriteFrame, tween, Vec2, Vec3 } from 'cc';
+import { _decorator, instantiate, isValid, Node, sp, Sprite, SpriteFrame, tween, UIOpacity, Vec2, Vec3 } from 'cc';
 import { UITile } from '../../ui/UITile';
 import { SpriteTileData } from '../Tile';
 import { TileBase } from '../TileBase';
@@ -33,6 +33,18 @@ export class Discoball extends BonusTileBase {
 
     @property(sp.Skeleton)
     discoballSpine: sp.Skeleton = null;
+
+    @property
+    comboMergeDuration: number = 0.2;
+
+    @property
+    comboAnimationTimeScale: number = 1.5;
+
+    // Legacy prefab setting; the electric wave now owns the arc geometry.
+    @property
+    comboWhiteLinesCount: number = 16;
+
+    private comboPartnerFxNode: Node | null = null;
 
     private primaryColor: string = '';
     private secondaryColor: string = '';
@@ -98,20 +110,39 @@ export class Discoball extends BonusTileBase {
             this.node.emit('goal', 'discoball');
         }
 
-        this.reserveRespawnForLines(targets.length);
-
-        this.activateIsolatedDiscoballAnimation(1, undefined, () => {
-            this.launchTargetLines(field, targets, target=> {
+        let progressive = false;
+        this.node.emit('discoball_progressive_begin', targets, (accepted: boolean) => {
+            progressive = accepted;
+        });
+        const interval = progressive ? this.getIsolatedLineInterval(targets.length) : this.timeBetweenTiles;
+        this.reserveRespawnForLines(targets.length, interval, progressive);
+        const resolve = (target: DiscoballTarget, reached: boolean): void => {
+            if(progressive) {
+                this.node.emit('discoball_progressive_resolve', target.row, target.col, target.node, reached);
+            } else if(reached) {
                 this.node.emit('extra_hit_with_damage', target.row, target.col);
-            }, () => {
+            }
+        };
+        let started = false;
+        const launch = (): void => {
+            if(started || !isValid(this.node, true)) return;
+            started = true;
+            this.launchTargetLines(field, targets, target => resolve(target, true), () => {
                 this.node.emit('clear_lines');
                 this.finishActiveFx(() => {
-                    if(!this.node.isValid) return;
-                    this.node.emit('extra_hit_with_damage', this.row, this.col);
+                    if(!isValid(this.node, true)) return;
+                    if(progressive) {
+                        this.node.emit('discoball_progressive_resolve', this.row, this.col, this.node, true);
+                    } else {
+                        this.node.emit('extra_hit_with_damage', this.row, this.col);
+                    }
                     this.setRespawnEvent(0);
-                });
-            });
-        });
+                }, progressive);
+            }, progressive ? {interval, onSkipped: target => resolve(target, false)} : undefined);
+        };
+        this.activateIsolatedDiscoballAnimation(1, undefined, launch);
+        // Fallback only if the isolated ready callback never arrives.
+        if(progressive) this.scheduleOnce(launch, this.getActiveDuration() + 0.25);
 
         this.playDiscoballSound();
         return [];
@@ -147,104 +178,345 @@ export class Discoball extends BonusTileBase {
         const targets = this.toTargets(tiles);
 
         for(const target of targets) this.node.emit('goal', 'discoball');
-        this.reserveRespawnForLines(targets.length);
+        this.runBonusConversionLines(field, targets, target => {
+            const bonusType = bonus === 'bomb'
+                ? 'bomb'
+                : Math.random() < 0.5 ? 'rocket_vertical' : 'rocket_horizontal';
+            this.node.emit('change_bonus', target.row, target.col, bonusType, true);
+        }, () => {
+            if(!isValid(this.node, true)) return;
 
-        this.activateIsolatedDiscoballAnimation(1, undefined, () => {
-            this.launchTargetLines(field, targets, target => {
-                const bonusType = bonus === 'bomb'
-                    ? 'bomb'
-                    : Math.random() < 0.5 ? 'rocket_vertical' : 'rocket_horizontal';
+            if(!this.comboPosition) {
+                console.error('[DISCO COMBO] Partner position missing');
+                this.setRespawnEvent(0);
+                return;
+            }
 
-                this.node.emit('change_bonus', target.row, target.col, bonusType, true);
-            }, () => {
-                this.node.emit('clear_lines');
-
-                this.finishActiveFx(() => {
-                    if(!this.node.isValid) return;
-
-                    if(!this.comboPosition) {
-                        console.error('[DISCO COMBO] Partner position missing');
-                        this.setRespawnEvent(0);
-                        return;
-                    }
-
-                    const originalBonusType = bonus === 'bomb'
-                        ? 'bomb'
-                        : this.combo;
-
-                    console.log('[DISCO COMBO] Preserve original bonuses', {
-                        discoball: [this.row, this.col],
-                        partner: [this.comboPosition.x, this.comboPosition.y],
-                        bonusType: originalBonusType
-                    });
-
-                    this.node.emit(
-                        'finish_discoball_bonus_combo',
-                        this.row,
-                        this.col,
-                        this.comboPosition.x,
-                        this.comboPosition.y,
-                        originalBonusType
-                    );
-                });
+            const originalBonusType = bonus === 'bomb' ? 'bomb' : this.combo;
+            console.log('[DISCO COMBO] Preserve original bonuses', {
+                discoball: [this.row, this.col],
+                partner: [this.comboPosition.x, this.comboPosition.y],
+                bonusType: originalBonusType
             });
+
+            this.node.emit(
+                'finish_discoball_bonus_combo',
+                this.row,
+                this.col,
+                this.comboPosition.x,
+                this.comboPosition.y,
+                originalBonusType
+            );
         });
 
         this.playComboSound();
         return [];
     }
 
-    getDiscoballComboMatches(field: Node[][], statuses: Node[][]): Node[] {
-        const numRows = field.length;
-        const numCols = numRows > 0 ? field[0].length : 0;
-        this.setRespawnEvent(this.getActiveDuration() + 0.15 + this.respawnDelay + 0.35);
-        this.playDoubleDiscoballSound();
+    // Shared transformation barrier. The original targets must remain in
+    // their cells until every conversion callback has resolved. No gravity
+    // or bonus-pool activation is requested between individual ray hits.
+    private runBonusConversionLines(field: Node[][], targets: DiscoballTarget[],
+        convert: (target: DiscoballTarget) => void, finish: () => void): void {
+        const interval = this.getIsolatedLineInterval(targets.length);
+        this.reserveRespawnForLines(targets.length, interval, true);
+        let started = false;
+        const launch = () => {
+            if(started || !isValid(this.node, true)) return;
+            started = true;
+            this.launchTargetLines(field, targets, convert, () => {
+                this.node.emit('clear_lines');
+                this.finishActiveFx(() => {
+                    if(isValid(this.node, true)) finish();
+                }, true);
+            }, {interval, onSkipped: () => {}});
+        };
+        this.activateIsolatedDiscoballAnimation(1, undefined, launch);
+        this.scheduleOnce(launch, this.getActiveDuration() + 0.25);
+    }
 
-        this.startBothDiscoballActives(field, other => {
-            this.finishBothDiscoballFx(other, () => {
-                for(let i = 0; i < numRows; i++) {
-                    for(let j = 0; j < numCols; j++) {
-                        this.node.emit('extra_hit', i, j, this.isChain(i, j), 0);
-                        this.node.emit('goal', 'discoball');
-                    }
-                }
-                this.clearTiles();
-                this.setRespawnEvent(0);
-            });
+    // When the player taps the rocket/bomb rather than the ball, retain
+    // that emitter's existing selection, conversion and original-pair hit
+    // rules. The ball owns the reservation and the independent line FX.
+    public startPartnerBonusCombo(field: Node[][], tiles: TileBase[],
+        convert: (tile: TileBase) => void, finishPair: () => void): void {
+        this.runBonusConversionLines(field, this.toTargets(tiles), target => {
+            const tile = target.node.getComponent(TileBase);
+            if(tile) convert(tile);
+        }, () => {
+            finishPair();
+            // The component may be queued for destruction by finishPair;
+            // the field's listener is still present in this synchronous call.
+            this.node.emit('activate_bonus_pool');
         });
-        return [];
+    }
+
+    getDiscoballComboMatches(field: Node[][], statuses: Node[][]): Node[] {
+        return this.startDoubleDiscoballCombo(field, false);
     }
 
     getSuperDiscoballComboMatches(field: Node[][], statuses: Node[][]): Node[] {
-        const numRows = field.length;
-        const numCols = numRows > 0 ? field[0].length : 0;
-        this.setRespawnEvent(this.getActiveDuration() + this.disco_disco_time + 0.15 + this.respawnDelay + 0.35);
+        return this.startDoubleDiscoballCombo(field, true);
+    }
+
+    private startDoubleDiscoballCombo(field: Node[][], doubleHit: boolean): Node[] {
+        const speed = Math.max(0.1, this.comboAnimationTimeScale);
+        const duration = this.discoballSpine?.findAnimation('activate_big_electric')?.duration ?? 3.1667;
+        const reserve = Math.max(
+            this.getActiveDuration() + 0.15,
+            Math.max(0, this.comboMergeDuration) + duration / speed
+        ) + (doubleHit ? this.disco_disco_time : 0) + this.respawnDelay + 0.35;
+        this.setRespawnEvent(reserve);
         this.playDoubleDiscoballSound();
 
-        this.startBothDiscoballActives(field, other => {
-            this.finishBothDiscoballFx(other, () => {
-                for(let i = 0; i < numRows; i++) {
-                    for(let j = 0; j < numCols; j++) {
-                        if(i === this.row && j === this.col) continue;
+        let resolved = false;
+        const resolve = () => {
+            if (resolved || !isValid(this.node, true)) return;
+            resolved = true;
+            // Also clean up interrupted merge/wave visuals on the watchdog path.
+            for(const visual of [this.activeFxNode, this.comboPartnerFxNode]) {
+                if(isValid(visual, true)) {
+                    visual.active = false;
+                    visual.destroy();
+                }
+            }
+            this.activeFxNode = null;
+            this.comboPartnerFxNode = null;
+            this.node.emit('clear_white_lines');
+
+            const hitField = (skipSource: boolean) => {
+                for (let i = 0; i < field.length; i++) {
+                    for (let j = 0; j < (field[0]?.length ?? 0); j++) {
+                        if (skipSource && i === this.row && j === this.col) continue;
                         this.node.emit('extra_hit', i, j, this.isChain(i, j), 0);
                         this.node.emit('goal', 'discoball');
                     }
                 }
+            };
+            const finish = () => {
+                hitField(false);
+                this.clearTiles();
+                this.setRespawnEvent(0);
+            };
 
+            if (doubleHit) {
+                hitField(true);
                 this.scheduleOnce(() => {
-                    if(!this.node.isValid) return;
-                    for(let i = 0; i < numRows; i++) {
-                        for(let j = 0; j < numCols; j++) {
-                            this.node.emit('extra_hit', i, j, this.isChain(i, j), 0);
-                            this.node.emit('goal', 'discoball');
-                        }
-                    }
-                    this.clearTiles();
-                    this.setRespawnEvent(0);
+                    if (isValid(this.node, true)) finish();
                 }, this.disco_disco_time);
+            } else {
+                finish();
+            }
+        };
+
+        if (!this.playDoubleDiscoballCombo(field, resolve)) {
+            this.startBothDiscoballActives(field, other => {
+                this.finishBothDiscoballFx(other, resolve);
             });
-        });
+        }
+        // The electric wave already applies damage at its authored impact;
+        // never repeat the first pulse or shorten the double-hit interval.
+        this.scheduleOnce(resolve, Math.max(this.getActiveDuration() + 0.5,
+            Math.max(0, this.comboMergeDuration) + duration / speed + 0.35));
         return [];
+    }
+
+    private cloneComboVisual(ball: Discoball, overlay: Node, name: string): Node {
+        const source = ball.discoballSpine.node;
+        const clone = instantiate(source);
+        clone.name = name;
+        try {
+            overlay.addChild(clone);
+            clone.setWorldPosition(source.worldPosition);
+            clone.setWorldRotation(source.worldRotation);
+            clone.setWorldScale(source.worldScale);
+            clone.active = true;
+            const skeleton = clone.getComponent(sp.Skeleton);
+            if (!skeleton) throw new Error('Discoball combo skeleton missing');
+            skeleton.enabled = true;
+            skeleton.clearTracks();
+            skeleton.setSkin(ball.getLineSkinName());
+            skeleton.setToSetupPose();
+            skeleton.timeScale = 1;
+            if (!skeleton.setAnimation(0, 'idle', true)) {
+                throw new Error('Discoball idle animation missing');
+            }
+            return clone;
+        } catch (error) {
+            clone.destroy();
+            throw error;
+        }
+    }
+
+    private playDoubleDiscoballCombo(field: Node[][], onImpact: () => void): boolean {
+        const other = this.getComboDiscoball(field);
+        const uiTile = this.node.getComponent(UITile);
+        const otherUiTile = other?.node.getComponent(UITile);
+        const overlay = uiTile?.getAnimationsLayout();
+        if (!other || !overlay?.isValid || !this.discoballSpine?.skeletonData ||
+            !other.discoballSpine?.skeletonData ||
+            !this.discoballSpine.findAnimation('activate_big_electric')) return false;
+
+        let main: Node | null = null;
+        let partner: Node | null = null;
+        try {
+            main = this.cloneComboVisual(this, overlay, 'DiscoballComboMain');
+            partner = this.cloneComboVisual(other, overlay, 'DiscoballComboPartner');
+        } catch (error) {
+            console.error('[DISCO DUO] Visual setup failed', error);
+            if (main?.isValid) main.destroy();
+            if (partner?.isValid) partner.destroy();
+            return false;
+        }
+
+        const mainVisual = main!;
+        const partnerVisual = partner!;
+        const skeleton = mainVisual.getComponent(sp.Skeleton)!;
+        for (const ball of [this, other]) {
+            if (ball.activeFxNode?.isValid) ball.activeFxNode.destroy();
+            if (ball.activeHoldNode?.isValid) ball.activeHoldNode.destroy();
+            ball.activeFxNode = null;
+            ball.activeHoldNode = null;
+            ball.activeReadyCallbacks.length = 0;
+            ball.isSpineActivationStarted = true;
+            ball.isSpineActivationCompleted = true;
+            ball.isActivated = true;
+            ball.discoballSpine.node.active = false;
+            if (ball.icon) ball.icon.enabled = false;
+        }
+        uiTile?.setSpineDestroyOnly(true);
+        otherUiTile?.setSpineDestroyOnly(true);
+        this.activeFxNode = mainVisual;
+        this.comboPartnerFxNode = partnerVisual;
+
+        const speed = Math.max(0.1, this.comboAnimationTimeScale);
+        const mergeTime = Math.max(0, this.comboMergeDuration);
+        let impacted = false;
+        const impact = () => {
+            if (impacted || !isValid(this.node, true)) return;
+            impacted = true;
+            if (this.activeFxNode === mainVisual) this.activeFxNode = null;
+            // The authored wave has reached its impact. Do not retain its
+            // electric tail over the next board.
+            if(isValid(mainVisual, true)) {
+                mainVisual.active = false;
+                mainVisual.destroy();
+            }
+            onImpact();
+        };
+
+        tween(partnerVisual)
+            .to(mergeTime, {
+                position: mainVisual.position.clone(),
+                scale: partnerVisual.scale.clone().multiplyScalar(0.65)
+            }, { easing: 'quadIn' })
+            .call(() => {
+                if (partnerVisual.isValid) partnerVisual.destroy();
+                if (this.comboPartnerFxNode === partnerVisual) this.comboPartnerFxNode = null;
+                if (!isValid(this.node, true) || !mainVisual.isValid) return;
+                try {
+                    skeleton.clearTracks();
+                    skeleton.setSkin('white');
+                    skeleton.setToSetupPose();
+                    skeleton.timeScale = speed;
+                    const track = skeleton.setAnimation(0, 'activate_big_electric', false);
+                    if (!track) throw new Error('Cannot start activate_big_electric');
+
+                    // Both wave branches are scaled together before the first
+                    // rendered frame. The arcs inherit fx_0's animated scale.
+                    try {
+                        this.fitComboWaveToField(field, mainVisual, skeleton);
+                    } catch (error) {
+                        console.warn('[DISCO COMBO] Wave scaling failed:', error);
+                    }
+
+                    // Impact follows the nearly fully expanded wave, not an
+                    // independent pre-blast lightning sequence.
+                    const waveImpactTime = 0.78 / speed;
+                    this.scheduleOnce(() => {
+                        if(impacted || !isValid(mainVisual, true)) return;
+                        const opacity = mainVisual.getComponent(UIOpacity) ?? mainVisual.addComponent(UIOpacity);
+                        tween(opacity).to(Math.min(0.06, waveImpactTime), {opacity: 0}).start();
+                    }, Math.max(0, waveImpactTime - 0.06));
+                    this.scheduleOnce(impact, waveImpactTime);
+                    skeleton.setTrackCompleteListener(track, () => {
+                        if (!impacted) impact();
+                        if (isValid(mainVisual, true)) mainVisual.destroy();
+                    });
+                } catch (error) {
+                    console.error('[DISCO DUO] activate_big_electric failed', error);
+                    if (mainVisual.isValid) mainVisual.destroy();
+                    impact();
+                }
+            })
+            .start();
+        return true;
+    }
+
+    private fitComboWaveToField(
+        field: Node[][],
+        visual: Node,
+        skeleton: sp.Skeleton
+    ): void {
+        if (!visual?.isValid || !skeleton?.isValid) return;
+
+        const center = visual.worldPosition;
+        let maxDistance = 0;
+
+        for (const row of field) {
+            for (const node of row) {
+                if (!isValid(node, true) || !node.activeInHierarchy) continue;
+
+                const tile = node.getComponent(TileBase);
+
+                if (!tile || tile.isEmptyTile()) continue;
+
+                const point = node.worldPosition;
+
+                maxDistance = Math.max(
+                    maxDistance,
+                    Math.hypot(
+                        point.x - center.x,
+                        point.y - center.y
+                    )
+                );
+            }
+        }
+
+        const scale = visual.worldScale;
+
+        const importScale =
+            Math.abs(skeleton.skeletonData?.scale ?? 1) || 1;
+
+        const worldUnit =
+            Math.min(
+                Math.abs(scale.x),
+                Math.abs(scale.y)
+            ) * importScale;
+
+        if (worldUnit <= 0) return;
+
+        const factor = Math.max(
+            1,
+            (maxDistance + 120 * worldUnit) /
+            (1250 * worldUnit)
+        );
+
+        for (const name of ['activate_duo', 'activate_fx']) {
+            const bone = skeleton.findBone(name);
+
+            if (bone) {
+                bone.scaleX *= factor;
+                bone.scaleY *= factor;
+            }
+        }
+
+        console.log('[DISCO COMBO WAVE]', {
+            maxDistance,
+            importScale,
+            worldUnit,
+            factor
+        });
     }
 
     private getComboDiscoball(field: Node[][]): Discoball | null {
@@ -309,9 +581,14 @@ export class Discoball extends BonusTileBase {
         field: Node[][],
         targets: DiscoballTarget[],
         onHit: (target: DiscoballTarget) => void,
-        onAllFinished: () => void
+        onAllFinished: () => void,
+        progressive?: {interval: number; onSkipped: (target: DiscoballTarget) => void}
     ): void {
-        const availableTargets = targets.filter(target => this.isTargetAvailable(field, target));
+        const availableTargets = targets.filter(target => {
+            const available = this.isTargetAvailable(field, target);
+            if(!available) progressive?.onSkipped(target);
+            return available;
+        });
 
         console.log('[DISCO TARGETS FILTERED]', {
             original: targets.length,
@@ -351,15 +628,25 @@ export class Discoball extends BonusTileBase {
                         color: target.color
                     });
 
+                    progressive?.onSkipped(target);
                     finishTarget();
                     return;
                 }
 
                 let completed = false;
+                let closeVisual: (() => void) | undefined;
 
                 const complete = (reached: boolean) => {
                     if(completed) return;
                     completed = true;
+                    if(progressive) this.unschedule(impact);
+                    // The visual is hidden synchronously, BEFORE damage or
+                    // conversion can release a cell or start a bonus pool.
+                    try {
+                        closeVisual?.();
+                    } catch(error) {
+                        console.warn('[DISCO LINE] Visual close failed:', error);
+                    }
 
                     if(!isValid(this, true) || !isValid(this.node, true)) return;
 
@@ -368,7 +655,8 @@ export class Discoball extends BonusTileBase {
                     }
 
                     try {
-                        onHit(target);
+                        if(progressive && !this.isTargetAvailable(field, target)) progressive.onSkipped(target);
+                        else onHit(target);
                     } catch(error) {
                         console.error('[DISCO LINE] Target action failed:', target, error);
                     }
@@ -383,35 +671,59 @@ export class Discoball extends BonusTileBase {
                     finishTarget();
                 };
 
+                const impact = (): void => complete(true);
+                // In the supplied sphere Spine export, both light_color_1 and
+                // light_color_2 reach full extension at 0.3333s, then retain
+                // their glow until 2.0333s. The renderer sets timeScale = 1.
+                // Apply the hit at extension, not at the end of the glow.
+                // Keep the original completion/failure callback as a fallback;
+                // its later notification cannot hit a second time.
+                if(progressive) this.scheduleOnce(impact, this.getIsolatedLineImpactTime());
                 try {
-                    this.renderLine(from, to, skin, animation, complete);
+                    this.renderLine(from, to, skin, animation, complete,
+                        progressive ? this.getIsolatedLineImpactTime() : undefined,
+                        close => {
+                            closeVisual = close;
+                            if(completed) close();
+                        });
                 } catch(error) {
                     console.error('[DISCO LINE] renderLine failed:', error);
                     complete(false);
                 }
-            }, i * this.timeBetweenTiles);
+            }, i * (progressive?.interval ?? this.timeBetweenTiles));
         }
+    }
+
+    private getIsolatedLineInterval(targetCount: number): number {
+        // Keep small groups readable, distribute larger groups more densely.
+        // Never change the Spine ray playback speed or target selection.
+        return Math.max(0.045, Math.min(0.1, 2 / Math.max(1, targetCount)));
+    }
+
+    private getIsolatedLineImpactTime(): number {
+        return 0.3333;
     }
 
     private getActiveDuration(): number {
         try {
-            return Math.max(0.8333, this.discoballSpine?.findAnimation('active')?.duration ?? 0.8333);
+            return Math.max(0.8333, this.discoballSpine?.findAnimation('activate')?.duration ?? 2.2333);
         } catch(error) {
-            return 0.8333;
+            return 2.2333;
         }
     }
 
     private getMaxLineDuration(): number {
-        let duration = 0.87;
-        this.node.emit('get_discoball_line_duration', (actual: number) => {
-            if(Number.isFinite(actual) && actual > 0) duration = Math.max(duration, actual);
+        let duration = 2.0333;
+        this.node.emit('get_discoball_light_duration', (actual: number) => {
+            if(Number.isFinite(actual) && actual > 0) duration = actual;
         });
         return duration;
     }
 
-    private reserveRespawnForLines(targetCount: number): void {
-        const lastStart = Math.max(0, targetCount - 1) * this.timeBetweenTiles;
-        const scheduledTime = this.getActiveDuration() + lastStart + this.getMaxLineDuration() + 0.15 + 0.3;
+    private reserveRespawnForLines(targetCount: number, interval = this.timeBetweenTiles, progressive = false): void {
+        const lastStart = Math.max(0, targetCount - 1) * interval;
+        const lineTime = progressive ? this.getIsolatedLineImpactTime() : this.getMaxLineDuration();
+        const scheduledTime = this.getActiveDuration() + lastStart + lineTime + 0.15 + 0.3;
         this.setRespawnEvent(scheduledTime);
         console.log('[DISCO RESPAWN RESERVED]', { targetCount, scheduledTime });
     }
@@ -449,7 +761,7 @@ export class Discoball extends BonusTileBase {
             .start();
     }
 
-    private finishActiveFx(onFinished: () => void): void {
+    private finishActiveFx(onFinished: () => void, watchdog = false): void {
         const activeNode = this.activeFxNode;
         const holdNode = this.activeHoldNode;
 
@@ -494,6 +806,7 @@ export class Discoball extends BonusTileBase {
             visual: visibleNode.name
         });
 
+        if(watchdog) this.scheduleOnce(finish, 0.3);
         this.playHideAnimation(visibleNode, finish);
     }
 
@@ -719,15 +1032,15 @@ export class Discoball extends BonusTileBase {
 
     public getLineAnimationForTarget(
         targetColor: string
-    ): 'line_color_1' | 'line_color_2' {
+    ): 'light_color_1' | 'light_color_2' {
         const skinName = this.getLineSkinName();
         const colors = skinName.split('_');
 
         if(colors.length === 2 && targetColor === colors[1]) {
-            return 'line_color_2';
+            return 'light_color_2';
         }
 
-        return 'line_color_1';
+        return 'light_color_1';
     }
 
 
@@ -827,18 +1140,18 @@ export class Discoball extends BonusTileBase {
 
             holdNode.active = false;
 
-            if(!skeleton.findAnimation('active')) {
-                throw new Error('Discoball active animation missing');
+            if(!skeleton.findAnimation('activate')) {
+                throw new Error('Discoball activate animation missing');
             }
 
             skeleton.clearTracks();
             skeleton.setToSetupPose();
             skeleton.timeScale = 1;
 
-            const activeTrack = skeleton.setAnimation(0, 'active', false);
+            const activeTrack = skeleton.setAnimation(0, 'activate', false);
 
             if(!activeTrack) {
-                throw new Error('Cannot start discoball active');
+                throw new Error('Cannot start discoball activate');
             }
 
             this.isSpineActivationStarted = true;
@@ -859,41 +1172,122 @@ export class Discoball extends BonusTileBase {
 
             uiTile?.setSpineDestroyOnly(true);
 
+            let enteringHold = false;
             const enterEmptyBallHold = (trigger: 'event' | 'progress' | 'complete') => {
-                if(!visualNode.isValid || !skeleton.isValid || this.isSpineActivationCompleted) {
-                    return;
-                }
-
+                if (!visualNode.isValid || !skeleton.isValid ||
+                    this.isSpineActivationCompleted || enteringHold) return;
+                enteringHold = true;
+                const frozenTrackTime = activeTrack.trackTime;
                 skeleton.timeScale = 0;
 
+                skeleton.clearTracks();
                 visualNode.active = true;
                 skeleton.enabled = true;
+                if (holdNode.isValid) holdNode.active = false;
 
-                if(holdNode.isValid) {
-                    holdNode.active = false;
-                }
-
-                this.isSpineActivationCompleted = true;
-
-                console.log('[DISCO EMPTY BALL FROZEN]', {
-                    trigger,
-                    skin: skinName,
-                    row: this.row,
-                    col: this.col,
-                    trackTime: activeTrack.trackTime,
-                    nodeActive: visualNode.active
+                const innerSlots = ['3', '2', '2_screen'].map(name => {
+                    const slot = skeleton.findSlot(name);
+                    return { slot, alpha: slot?.color.a ?? 0 };
                 });
-
-                const callbacks = this.activeReadyCallbacks.splice(0);
-
-                for(const callback of callbacks) {
-                    try {
-                        callback();
+                const finishHold = () => {
+                    if (
+                        !isValid(this.node, true) ||
+                        !visualNode.isValid ||
+                        !skeleton.isValid
+                    ) {
+                        return;
                     }
-                    catch(error) {
-                        console.error('[DISCO ACTIVE] Ready callback failed:', error);
+
+                    for (const { slot } of innerSlots) {
+                        if (slot) {
+                            slot.color.a = 0;
+                            slot.setAttachment(null);
+                        }
                     }
-                }
+
+                    if (holdNode.isValid && holdSkeleton.isValid) {
+                        holdNode.active = true;
+                        holdSkeleton.enabled = true;
+
+                        holdSkeleton.clearTracks();
+                        holdSkeleton.setSkin(skinName);
+                        holdSkeleton.setToSetupPose();
+                        holdSkeleton.timeScale = 0;
+
+                        const shellSlots: [string, string][] = [
+                            ['1', '1'],
+                            ['1_screen', '1'],
+                            ['4', '4'],
+                            ['5', '5']
+                        ];
+
+                        for (const [slotName, attachmentName] of shellSlots) {
+                            const slot = holdSkeleton.findSlot(slotName);
+
+                            if (slot) {
+                                holdSkeleton.setAttachment(
+                                    slotName,
+                                    attachmentName
+                                );
+
+                                slot.color.a = 1;
+                            }
+                        }
+
+                        const innerSlotNames = [
+                            '2',
+                            '2_screen',
+                            '3'
+                        ];
+
+                        for (const slotName of innerSlotNames) {
+                            const slot = holdSkeleton.findSlot(slotName);
+
+                            if (slot) {
+                                slot.color.a = 0;
+                                slot.setAttachment(null);
+                            }
+                        }
+
+                        visualNode.active = false;
+                    }
+
+                    this.isSpineActivationCompleted = true;
+
+                    console.log('[DISCO EMPTY BALL HOLD READY]', {
+                        trigger,
+                        skin: skinName,
+                        row: this.row,
+                        col: this.col,
+                        trackTime: frozenTrackTime,
+                        holdActive: holdNode.activeInHierarchy
+                    });
+
+                    const callbacks = this.activeReadyCallbacks.splice(0);
+
+                    for (const callback of callbacks) {
+                        try {
+                            callback();
+                        } catch (error) {
+                            console.error(
+                                '[DISCO ACTIVE] Ready callback failed:',
+                                error
+                            );
+                        }
+                    }
+                };
+                const fade = { progress: 0 };
+                tween(fade)
+                    .to(0.08, { progress: 1 }, {
+                        onUpdate: () => {
+                            if (!visualNode.isValid || !skeleton.isValid) return;
+                            for (const { slot, alpha } of innerSlots) {
+                                if (slot) slot.color.a = alpha * (1 - fade.progress);
+                            }
+                        }
+                    })
+                    .call(finishHold)
+                    .start();
             };
 
             const emptyBallTime = 0.4;
@@ -952,6 +1346,10 @@ export class Discoball extends BonusTileBase {
     }
 
     public onDestroy(): void {
+        if (this.comboPartnerFxNode?.isValid) {
+            this.comboPartnerFxNode.destroy();
+        }
+        this.comboPartnerFxNode = null;
         if (this.activeFxNode?.isValid) {
             this.activeFxNode.destroy();
         }

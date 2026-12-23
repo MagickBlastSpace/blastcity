@@ -86,9 +86,125 @@ export class UITile extends Component {
     protected visualMovementTween: Tween<Node> | null = null;
     protected isVisualMovementActive: boolean = false;
 
+    // Gravity is advanced bottom-to-top by UIField, never by Spine callbacks.
+    private fieldFallActive = false;
+    private fieldFallVelocity = 0;
+    private fieldCellStep = 1;
+    private landingTween: Tween<Node> | null = null;
+    private landingBaseScale: Vec3 | null = null;
+    private readonly gravityAcceleration = 112;
+    private readonly gravityMaxSpeed = 26;
+
+    public isFieldFalling(): boolean {
+        return this.fieldFallActive;
+    }
+
+    public getFieldVisualY(): number {
+        // The small landing bounce is visual only, not a collision position.
+        return this.landingTween ? this.currentY : this.node.position.y;
+    }
+
+    public getFieldTargetY(): number {
+        return this.currentY;
+    }
+
+    private stopLandingBounce(): void {
+        if(!this.landingTween) return;
+        this.landingTween.stop();
+        this.landingTween = null;
+        if(isValid(this.node, true)) {
+            this.node.setPosition(this.currentX, this.currentY, this.node.position.z);
+            if(this.landingBaseScale) this.node.setScale(this.landingBaseScale);
+        }
+        this.landingBaseScale = null;
+    }
+
+    private cancelFieldFall(): void {
+        this.fieldFallActive = false;
+        this.fieldFallVelocity = 0;
+        this.stopLandingBounce();
+    }
+
+    private beginFieldFall(layout: Node, step: number): void {
+        this.visualMovementTween?.stop();
+        this.visualMovementTween = null;
+        this.targetLayout = layout;
+        this.fieldCellStep = Math.max(1, step);
+        if(!this.fieldFallActive) this.fieldFallVelocity = 0;
+        this.fieldFallActive = true;
+        this.isVisualMovementActive = true;
+    }
+
+    public advanceFieldFall(dt: number, minY: number): void {
+        if(!this.fieldFallActive || this.isBlocked || !isValid(this.node, true)) return;
+        if(!Number.isFinite(dt) || dt <= 0) return;
+
+        const step = this.fieldCellStep;
+        const y = this.node.position.y;
+        const oldVelocity = this.fieldFallVelocity;
+        // Exact integration at the speed cap (units: cells and seconds).
+        const acceleratingFor = Math.min(dt,
+            Math.max(0, (this.gravityMaxSpeed - oldVelocity) / this.gravityAcceleration));
+        const velocity = Math.min(this.gravityMaxSpeed,
+            oldVelocity + this.gravityAcceleration * acceleratingFor);
+        const travel = (oldVelocity * acceleratingFor +
+            0.5 * this.gravityAcceleration * acceleratingFor * acceleratingFor +
+            velocity * (dt - acceleratingFor)) * step;
+
+        // Never overtake the lower tile; don't teleport upwards even if an
+        // external effect temporarily put another object in our path.
+        const lowerBound = Math.max(this.currentY, minY);
+        const nextY = Math.min(y, Math.max(lowerBound, y - travel));
+        this.node.setPosition(this.currentX, nextY, this.node.position.z);
+
+        const actualTravel = Math.max(0, y - nextY);
+        this.fieldFallVelocity = actualTravel + 0.001 < travel
+            ? Math.min(velocity, actualTravel / (step * dt))
+            : velocity;
+
+        if(nextY > this.currentY + 0.001 || minY > this.currentY + 0.001) return;
+
+        this.node.setPosition(this.currentX, this.currentY, this.node.position.z);
+        this.fieldFallActive = false;
+        this.fieldFallVelocity = 0;
+        this.isVisualMovementActive = false;
+
+        if(this.targetLayout && isValid(this.targetLayout, true)) {
+            this.targetLayout.addChild(this.node);
+            this.node.setPosition(this.currentX, this.currentY, 0);
+        }
+
+        this.playLandingBounce();
+        this.node.emit('tile_landed');
+    }
+
+    private playLandingBounce(): void {
+        this.stopLandingBounce();
+        const base = this.node.scale.clone();
+        if(base.x <= 0 || base.y <= 0) return;
+        this.landingBaseScale = base;
+        const x = this.currentX;
+        const y = this.currentY;
+        const z = this.node.position.z;
+
+        this.landingTween = tween(this.node)
+            .to(0.030, { scale: new Vec3(base.x * 1.055, base.y * 0.935, base.z) })
+            .to(0.038, {
+                position: new Vec3(x, y + this.fieldCellStep * 0.035, z),
+                scale: base.clone()
+            }, { easing: 'sineOut' })
+            .to(0.052, { position: new Vec3(x, y, z) }, { easing: 'sineIn' })
+            .call(() => {
+                this.landingTween = null;
+                this.landingBaseScale = null;
+            })
+            .start();
+    }
+
     protected detachedLoopingSpine: Node | null = null;
 
     private stopVisualTweens(): void {
+        this.cancelFieldFall();
         this.visualMovementTween?.stop();
         this.visualMovementTween = null;
         this.isVisualMovementActive = false;
@@ -188,25 +304,38 @@ export class UITile extends Component {
         }
     }
 
-    init(posX: number, posY: number, layout: Node, isStatus: boolean, tileType: string) {
+    init(posX: number, posY: number, layout: Node, isStatus: boolean, tileType: string,
+        fieldStartY?: number, fieldStep?: number, fieldDestroyLayout?: Node) {
         if(this.isBlocked) {
             return;
         }
 
         let fallMultiplier = isStatus ? 1 : 7;
-        let startPosition = posY + this.node.height * fallMultiplier;
+        let startPosition = fieldStartY ?? (posY + this.node.height * fallMultiplier);
         this.node.setPosition(posX, startPosition);
 
         this.currentX = posX;
         this.currentY = posY;
         this.targetLayout = layout;
 
-        this.destroyLayout = this.node.parent;
+        // Incoming tiles are temporarily masked, but their destruction FX
+        // must continue to use the original unmasked tiles container.
+        this.destroyLayout = fieldDestroyLayout ?? this.node.parent;
 
         this.animationsLayout = this.destroyLayout.parent;
 
         if(this.content === null || this.content === undefined) {
             this.content = this.node;
+        }
+
+        if(!isStatus && fieldStep !== undefined) {
+            this.setParticlesIcons(tileType);
+            if(startPosition > posY + 0.001) {
+                this.beginFieldFall(layout, fieldStep);
+            } else {
+                this.placeImmediatelyAtCell();
+            }
+            return;
         }
 
         let fallTime = (startPosition - posY) / this.fallSpeed;
@@ -239,7 +368,7 @@ export class UITile extends Component {
         this.setParticlesIcons(tileType);
     }
 
-    moveTo(posX: number, posY: number, layout: Node) {
+    moveTo(posX: number, posY: number, layout: Node, fieldStep?: number) {
         if(this.isBlocked) {
             return;
         }
@@ -248,11 +377,24 @@ export class UITile extends Component {
             return;
         }
 
+        this.stopLandingBounce();
         const isFalling = posY < this.currentY;
+        const isVerticalFall = fieldStep !== undefined &&
+            Math.abs(this.node.position.x - posX) < 0.001 &&
+            this.node.position.y > posY + 0.001;
 
         this.currentX = posX;
         this.currentY = posY;
+        this.targetLayout = layout;
 
+        if(isVerticalFall) {
+            // Retarget from the current visual coordinate and keep velocity.
+            this.beginFieldFall(layout, fieldStep);
+            return;
+        }
+
+        // Non-gravity moves (shuffle/swaps) retain their original presentation.
+        this.cancelFieldFall();
         this.visualMovementTween?.stop();
         this.isVisualMovementActive = true;
 
@@ -680,6 +822,7 @@ export class UITile extends Component {
     public placeImmediatelyAtCell(): void {
         if(!isValid(this.node, true)) return;
 
+        this.cancelFieldFall();
         this.visualMovementTween?.stop();
         this.visualMovementTween = null;
         this.isVisualMovementActive = false;
@@ -706,6 +849,8 @@ export class UITile extends Component {
 
 
     prepareInstantBonusSpawn() {
+        this.cancelFieldFall();
+        this.visualMovementTween?.stop();
         Tween.stopAllByTarget(this.node);
 
         this.visualMovementTween = null;
