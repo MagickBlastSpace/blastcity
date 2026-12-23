@@ -1,10 +1,10 @@
 import {
     _decorator,
-    Sprite,
     Layout,
     Node,
     screen,
     Size,
+    Sprite,
     UITransform,
     Vec3,
     view,
@@ -252,8 +252,21 @@ export class UILevelAdaptivity extends UIAdaptivityBase {
             back.setPosition(0, 0, back.position.z);
             movesBack.setPosition(0, 0, movesBack.position.z);
             if (art) art.setPosition(0, 0, art.position.z);
+
+            for (const name of ['Caption', 'CaptionPrize']) {
+                const caption = goals.getChildByName(name);
+
+                if (!caption) continue;
+
+                const widget = caption.getComponent(Widget);
+                if (widget) widget.enabled = false;
+
+                caption.setPosition( 0, 0.41 * h, caption.position.z );
+            }
+
             const title = moves.getChildByName('Label');
-            if (title) title.setPosition(0, 0.41 * h, title.position.z);
+
+            if (title) { title.setPosition(0, 0.41 * h, title.position.z); }
             const frame = moves.getChildByName('Frame');
             if (frame) {
                 const widget = frame.getComponent(Widget);
