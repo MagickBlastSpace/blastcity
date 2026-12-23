@@ -11,6 +11,9 @@ export class UIDiscoballLineRenderer extends Component {
 
     private linesSpawned: Node[] = [];
 
+    private lineSkins = new WeakMap<Node, string>();
+    private lineOwners = new WeakMap<Node, Node>();
+
     onDisable(): void {
         for(const lineNode of this.linesSpawned) {
             if(lineNode?.isValid) lineNode.destroy();
@@ -22,8 +25,11 @@ export class UIDiscoballLineRenderer extends Component {
         startPos: Vec3,
         endPos: Vec3,
         skinName: string = 'blue',
-        animationName: 'line_color_1' | 'line_color_2' = 'line_color_1',
-        onFinished?: (reached: boolean) => void
+        animationName: 'light_color_1' | 'light_color_2' = 'light_color_1',
+        onFinished?: (reached: boolean) => void,
+        fadeAfterImpact?: number,
+        onCloseReady?: (close: () => void) => void,
+        owner?: Node
     ): void {
         if(!this.linePrefab || !isValid(this, true) || !isValid(this.node, true) || !this.node.activeInHierarchy) {
             console.warn('[DISCO LINE] Line prefab or renderer unavailable');
@@ -43,6 +49,8 @@ export class UIDiscoballLineRenderer extends Component {
             lineNode = instantiate(this.linePrefab);
             this.node.addChild(lineNode);
             this.linesSpawned.push(lineNode);
+            this.lineSkins.set(lineNode, skinName);
+            if(owner) this.lineOwners.set(lineNode, owner);
 
             const lineComponent = lineNode.getComponent(UIDiscoballLine);
             if(!lineComponent) {
@@ -57,7 +65,8 @@ export class UIDiscoballLineRenderer extends Component {
                     this.linesSpawned = this.linesSpawned.filter(node => node !== lineNode && isValid(node, true));
                 }
                 notify(reached);
-            });
+            }, fadeAfterImpact);
+            onCloseReady?.(() => lineComponent.closeAtImpact());
         } catch(error) {
             console.error('[DISCO LINE] Spawn failed:', error);
             if(lineNode?.isValid) lineNode.destroy();
@@ -66,20 +75,66 @@ export class UIDiscoballLineRenderer extends Component {
     }
 
     getMaxLineDuration(): number {
-        const defaultDuration = 0.87;
+        const defaultDuration = 2.0333;
+
         try {
             const prefabNode = this.linePrefab?.data;
-            const spine = prefabNode?.getComponent(UIDiscoballLine)?.lineSpine;
-            if(!spine || !spine.skeletonData) return defaultDuration;
-            const first = spine.findAnimation('line_color_1')?.duration ?? 0;
-            const second = spine.findAnimation('line_color_2')?.duration ?? 0;
+
+            const spine = prefabNode ?.getComponent(UIDiscoballLine) ?.lineSpine;
+
+            if (!spine || !spine.skeletonData) {return defaultDuration;}
+
+            const first = spine.findAnimation('light_color_1')?.duration ?? 0;
+
+            const second = spine.findAnimation('light_color_2')?.duration ?? 0;
+
             return Math.max(defaultDuration, first, second);
-        } catch(error) {
+
+        } catch (error) {
             return defaultDuration;
         }
     }
 
-    clear(): void {
-        this.linesSpawned = this.linesSpawned.filter(lineNode => isValid(lineNode, true));
+    clearWhiteLines(): void {
+        const whiteLines = this.linesSpawned.filter(
+            lineNode => this.lineSkins.get(lineNode) === 'white'
+        );
+
+        this.linesSpawned = this.linesSpawned.filter(
+            lineNode =>
+                isValid(lineNode, true) &&
+                !whiteLines.includes(lineNode)
+        );
+
+        for (const lineNode of whiteLines) {
+            if (!isValid(lineNode, true)) continue;
+
+            lineNode.active = false;
+            lineNode.destroy();
+        }
+
+        console.log('[DISCO DUO] White lines cleared', {
+            count: whiteLines.length
+        });
+    }
+
+    clear(owner?: Node): void {
+        if(!owner) {
+            this.linesSpawned = this.linesSpawned.filter(lineNode => isValid(lineNode, true));
+            return;
+        }
+        // Only this sequence; other balls may still have outstanding hits.
+        const stale = this.linesSpawned.filter(node => this.lineOwners.get(node) === owner);
+        this.linesSpawned = this.linesSpawned.filter(node =>
+            isValid(node, true) && this.lineOwners.get(node) !== owner);
+        for(const node of stale) {
+            if(!isValid(node, true)) continue;
+            const line = node.getComponent(UIDiscoballLine);
+            if(line) line.discard();
+            else {
+                node.active = false;
+                node.destroy();
+            }
+        }
     }
 }

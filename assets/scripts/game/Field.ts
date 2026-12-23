@@ -56,6 +56,23 @@ export interface WinRocketLineRequest {
     onReach: () => void;
 }
 
+// A restricted, single-effect transaction. Logical coordinates stay fixed
+// until every authored hit has happened; only UI positions move in advance.
+interface ProgressiveHitAction {
+    source: Node;
+    booster: boolean;
+    kind: string;
+    pending: Set<number>;
+    received: Set<number>;
+    holds: Map<number, number>;
+    timers: Set<() => void>;
+    processing: number | null;
+    processingTile: Node | null;
+    refillRequested: boolean;
+    isRespawn: boolean;
+    blocking: boolean;
+}
+
 @ccclass('Field')
 export class Field extends Component {
 	@property(Node)
@@ -93,6 +110,18 @@ export class Field extends Component {
 	private bonusPool: Node[] = [];
 
 	private isClickAvailable: boolean = false;
+    private pendingSimpleRefill: object | null = null;
+    private progressiveHitAction: ProgressiveHitAction | null = null;
+    private progressiveBoardEpoch = 0;
+    private pendingChainCallbacks = new Set<object>();
+    // Only the synchronous getMatches of a directly tapped ball may opt in.
+    // Chain activations and transformations keep their existing sequence.
+    private progressiveDiscoballCandidate: Node | null = null;
+    private pendingBonusCollection: {
+        cancel: () => void;
+        isRespawn: boolean;
+        blocking: boolean;
+    } | null = null;
 	private isLevelComplete: boolean = false;
 	private isBonusPoolActivated: boolean = false;
 	private bonusIndex = 0;
@@ -294,7 +323,9 @@ export class Field extends Component {
 			this.setLevelAsCompleted(movesRemain),
 		);
         this.node.on('booster_visual_wait', (seconds: number) => {
-            this.waitForSupportRelease(seconds);
+            // The authored hits (not the tail of the visual track) own
+            // the refill for a safe progressive booster.
+            if(!this.progressiveHitAction?.booster) this.waitForSupportRelease(seconds);
         }, this);
 
 		this.level.on('extra', () => {
@@ -303,7 +334,7 @@ export class Field extends Component {
 
 		for (let i = 0; i < this.boosters.length; i++) {
 			this.boosters[i].node.on('extra_hit', (row, col, isBonusChain, delay) => {
-				this.extraHit(row, col, isBonusChain, delay);
+				this.dispatchProgressiveHit(this.boosters[i].node, row, col, isBonusChain, delay);
 			});
 			this.boosters[i].node.on('respawn', (timeToRespawn) => {
 				this.scheduleRespawn(timeToRespawn, true);
@@ -315,11 +346,11 @@ export class Field extends Component {
 			});
 
 			this.boosters[i].node.on( 'booster_activation', (boosterType, row, col) => {
-                    if( boosterType === 'bow' || boosterType === 'arrow' ) {
+                    if(!this.progressiveHitAction?.booster && (boosterType === 'bow' || boosterType === 'arrow')) {
                         this.waitForSupportRelease(2.8);
                     }
 
-                    if(boosterType === 'cannon') {
+                    if(!this.progressiveHitAction?.booster && boosterType === 'cannon') {
                         this.waitForSupportRelease(2.34);
                     }
 
@@ -450,6 +481,14 @@ export class Field extends Component {
         this.activeCoinCollects.clear();
         this.activeOtterBubbleFlights.clear();
         this.otterRefillVersion++;
+        this.pendingSimpleRefill = null;
+        this.progressiveBoardEpoch++;
+        this.pendingChainCallbacks.clear();
+        this.progressiveDiscoballCandidate = null;
+        this.cancelProgressiveAction();
+        const pendingBonus = this.pendingBonusCollection;
+        this.pendingBonusCollection = null;
+        pendingBonus?.cancel();
         this.activeSupportReleaseWaits.clear();
         this.pendingCoinSpawn = null;
         this.node.emit('otter_bubble_cancel_all');
@@ -1544,6 +1583,9 @@ export class Field extends Component {
 	}
 
 	spawnTutorialItem(row: number, col: number, id: string): Node {
+        // Tutorial cells must no longer darken or intercept the board.
+        if (id?.toLowerCase() === 'tutorialmask') return null;
+
 		const prefab = this.tutorialPrefabs.find((p) => p.id === id)?.prefab;
 		if (!prefab) {
 			return;
@@ -1551,6 +1593,9 @@ export class Field extends Component {
 
 		const tutorialNode = instantiate(prefab);
 		this.node.emit('init_tutorial_item', tutorialNode, row, col);
+
+        // Arrows and other tutorial decorations are visual only.
+        tutorialNode.pauseSystemEvents(true);
 
 		this.spawnedTutorialItems.push(tutorialNode);
 
@@ -1802,7 +1847,19 @@ export class Field extends Component {
             this.node.emit('spawn', statusId);
         });
 		tileNode.on('fall_support_wait', (seconds: number) => {
-            this.waitForSupportRelease(seconds);
+            const action = this.progressiveHitAction;
+            if(action && action.processing !== null && action.processingTile === tileNode) {
+                this.holdProgressiveCell(action, action.processing, seconds);
+            } else if(action?.kind === 'discoball' && action.processing !== null) {
+                // A match-color ray may finish a neighboring special tile.
+                // Keep its actual support cell (not the ray's target) pinned.
+                const comp = tileNode.getComponent(TileBase);
+                if(comp) this.holdProgressiveCell(action,
+                    this.progressiveKey(comp.getRow(), comp.getCol()), seconds);
+                else this.waitForSupportRelease(seconds);
+            } else {
+                this.waitForSupportRelease(seconds);
+            }
         });
 
 		tileNode.on('status_static', (row, col, statusId) => {
@@ -1831,11 +1888,22 @@ export class Field extends Component {
 			this.destroyRandomTile();
 		});
 		tileNode.on('extra_hit', (row, col, isBonusChain, delay) => {
-			this.extraHit(row, col, isBonusChain, delay);
+            this.dispatchProgressiveHit(tileNode, row, col, isBonusChain, delay);
 		});
 		tileNode.on('extra_hit_with_damage', (row, col) => {
 			this.extraHitWithDamage(row, col);
 		});
+        tileNode.on('discoball_progressive_begin', (
+            targets: {row: number; col: number; node: Node}[],
+            accept: (enabled: boolean) => void
+        ) => {
+            accept(this.beginProgressiveDiscoball(tileNode, targets));
+        });
+        tileNode.on('discoball_progressive_resolve', (
+            row: number, col: number, expected: Node, reached: boolean
+        ) => {
+            this.resolveProgressiveDiscoball(tileNode, row, col, expected, reached);
+        });
 		tileNode.on('increased_extra_hit', (row, col, increase) => {
 			this.increasedExtraHit(row, col, increase);
 		});
@@ -1881,6 +1949,10 @@ export class Field extends Component {
             );
         });
 		tileNode.on('clear', () => {
+            // Single rockets used to emit this after all hits in the same
+            // call stack. Defer that reset until their new timed hits finish.
+            if(this.progressiveHitAction?.source === tileNode &&
+                !this.progressiveHitAction.booster) return;
 			this.clearExtra();
 		});
 		tileNode.on('goal_effect', (goalType, row, col) => {
@@ -2026,7 +2098,8 @@ export class Field extends Component {
                 const tile = this.tileArray[row]?.[col];
 
                 if(!tile?.isValid) {
-                    if(this.isClickAvailable && !this.isLevelComplete && !this.isBonusPoolActivated && !this.isTutorialActive) {
+                    if(this.isClickAvailable && !this.isLevelComplete && !this.isBonusPoolActivated) {
+                        this.dismissTutorialForInput();
                         statusNode.emit('bubble_touch');
                     }
                     return;
@@ -2045,12 +2118,12 @@ export class Field extends Component {
                 if(
                     !this.isClickAvailable ||
                     this.isLevelComplete ||
-                    this.isBonusPoolActivated ||
-                    this.isTutorialActive
+                    this.isBonusPoolActivated
                 ) {
                     return;
                 }
 
+                this.dismissTutorialForInput();
                 const tile = this.tileArray[row]?.[col];
 
                 if(tile?.isValid) {
@@ -2421,7 +2494,9 @@ export class Field extends Component {
 
             const isBonusDestroyed = this.findAndDestroyMatches(
                 bonusTile,
-                false
+                false,
+                false,
+                byOrder
             );
 
             if(byOrder && !isBonusDestroyed) {
@@ -2445,6 +2520,389 @@ export class Field extends Component {
         activate();
     }
 
+
+    private progressiveKey(row: number, col: number): number {
+        return row * this.numCols + col;
+    }
+
+    private isProgressiveSimpleSpecial(comp: TileBase): boolean {
+        // Only audited, goal-only single-cell destructors. Unknown mechanics
+        // can spawn new objects or launch lines; keep their original sequence.
+        if(!comp.isSpecialTile()) return false;
+        const spec = comp as SpecTileBase;
+        if(spec.isGroupedTile() || spec.isDoubleWidth() || spec.isDoubleHeight() ||
+            spec.isTripleWidth() || spec.isTripleHeight()) return false;
+        const id = comp.getTileType().toLowerCase();
+        return id === 'box' || id === 'boxtriple' || id === 'box_triple' ||
+            id === 'hive' || id === 'lamp' ||
+            /^crystalball(?:_(?:red|blue|yellow|green|purple))?$/.test(id) ||
+            id === 'sticker' || id === 'balloon';
+    }
+
+    private beginProgressiveAction(source: Node, kind: string, row: number, col: number,
+        booster: boolean, poolStage = false): ProgressiveHitAction | null {
+        if(this.progressiveHitAction || this.winSkipFinalized ||
+            this.activeDiscoballSequences.size || (!poolStage && (this.bonusPool.length ||
+            this.isBonusPoolActivated)) || this.isSpawnScheduled || this.pendingCoinSpawn ||
+            this.activeSupportReleaseWaits.size || this.pendingBonusCollection ||
+            this.activeCoinCollects.size || this.activeOtterBubbleFlights.size ||
+            this.pendingSimpleRefill || (!poolStage && this.hasMovingBoardTiles()) ||
+            (poolStage && this.pendingChainCallbacks.size)) return null;
+
+        const pending = new Set<number>();
+        const add = (r: number, c: number): void => {
+            if(r >= 0 && c >= 0 && r < this.numRows && c < this.numCols) {
+                pending.add(this.progressiveKey(r, c));
+            }
+        };
+        if(kind === 'arrow' || kind === 'rocket_horizontal') {
+            for(let c = 0; c < this.numCols; c++) add(row, c);
+        } else if(kind === 'cannon' || kind === 'rocket_vertical') {
+            for(let r = 0; r < this.numRows; r++) add(r, col);
+        } else if(kind === 'bomb') {
+            for(let r = row - 1; r <= row + 1; r++) {
+                for(let c = col - 1; c <= col + 1; c++) add(r, c);
+            }
+        } else if(kind === 'hammer') {
+            add(row, col);
+        } else return null;
+
+        // Some special objects choose or move targets in pre-action processing,
+        // before authoritative gravity. Do not anticipate their board.
+        if(this.tileArray.some(row => row.some(tile => {
+            const spec = tile?.getComponent(SpecTileBase);
+            return spec && spec.getTileType() !== 'otter' &&
+                spec.startPreActionEffect !== SpecTileBase.prototype.startPreActionEffect;
+        }))) return null;
+
+        // A chain or a special target with unknown consequences may hit any
+        // other cell. Do not start a speculative projection for that action.
+        for(const key of pending) {
+            const r = Math.floor(key / this.numCols), c = key % this.numCols;
+            const tile = this.tileArray[r]?.[c];
+            const comp = tile?.getComponent(TileBase);
+            if(tile && (!comp || !isValid(tile, true))) return null;
+            if(poolStage && tile && !comp?.isEmptyTile() && !this.isCurrentSettledTile(tile)) return null;
+            if(comp?.isBonusTile() && tile !== source) return null;
+            if(comp?.isSpecialTile() && !this.isProgressiveSimpleSpecial(comp)) return null;
+            const status = this.statusArray[r]?.[c]?.getComponent(StatusBase);
+            if(this.statusArray[r]?.[c] && (!status || status.getStatusType() !== 'bubble')) {
+                return null;
+            }
+        }
+
+        const action: ProgressiveHitAction = {
+            source, booster, kind, pending, received: new Set(), holds: new Map(),
+            timers: new Set(), processing: null, processingTile: null,
+            refillRequested: false, isRespawn: false, blocking: false
+        };
+        this.progressiveHitAction = action;
+        this.isClickAvailable = false;
+        // These ranges are fixed by the audited authored effect. Recover only
+        // outstanding cells if an emitter fails to send an expected hit.
+        this.scheduleProgressive(action, () => {
+            if(action.pending.size > 0) {
+                console.warn('[PROGRESSIVE HIT] Missing hit callback', kind, action.pending.size);
+                for(const key of Array.from(action.pending)) {
+                    const r = Math.floor(key / this.numCols), c = key % this.numCols;
+                    this.applyProgressiveHit(action, r, c, kind !== 'hammer' &&
+                        (booster || this.tileArray[r]?.[c] !== source));
+                }
+            }
+            this.requestProgressiveRefill(action, !poolStage, booster);
+        }, booster ? 3.2 : 1.0);
+
+        return action;
+    }
+
+    private getCurrentProgressiveAction(): ProgressiveHitAction | null {
+        return this.progressiveHitAction;
+    }
+
+    private beginProgressiveDiscoball(source: Node,
+        targets: {row: number; col: number; node: Node}[]): boolean {
+        if(this.progressiveDiscoballCandidate !== source || this.progressiveHitAction ||
+            this.winSkipFinalized || this.activeDiscoballSequences.size || this.bonusPool.length ||
+            this.isBonusPoolActivated || this.isSpawnScheduled || this.pendingCoinSpawn ||
+            this.pendingSimpleRefill || this.pendingBonusCollection ||
+            this.activeSupportReleaseWaits.size || this.activeCoinCollects.size ||
+            this.activeOtterBubbleFlights.size || this.hasMovingBoardTiles()) return false;
+        const ball = source.getComponent(TileBase);
+        if(!ball || this.tileArray[ball.getRow()]?.[ball.getCol()] !== source) return false;
+
+        // Preserve the original hit topology. A color hit also damages its
+        // four neighbors; only audited, goal-only special targets/statuses
+        // can be released early. Unknown mechanics stay on the legacy route.
+        if(this.tileArray.some(row => row.some(tile => {
+            const spec = tile?.getComponent(SpecTileBase);
+            return spec && spec.getTileType() !== 'otter' &&
+                spec.startPreActionEffect !== SpecTileBase.prototype.startPreActionEffect;
+        }))) return false;
+        const pending = new Set<number>();
+        const affected = new Set<number>();
+        const include = (r: number, c: number): void => {
+            if(r >= 0 && c >= 0 && r < this.numRows && c < this.numCols) {
+                affected.add(this.progressiveKey(r, c));
+            }
+        };
+        for(const target of targets) {
+            const {row, col, node} = target;
+            const comp = node?.getComponent(TileBase);
+            if(!isValid(node, true) || !comp?.isCommonTile() ||
+                this.tileArray[row]?.[col] !== node) return false;
+            const key = this.progressiveKey(row, col);
+            if(pending.has(key)) return false;
+            pending.add(key);
+            include(row, col);
+            include(row - 1, col); include(row + 1, col);
+            include(row, col - 1); include(row, col + 1);
+        }
+        pending.add(this.progressiveKey(ball.getRow(), ball.getCol()));
+        include(ball.getRow(), ball.getCol());
+        for(const key of affected) {
+            const r = Math.floor(key / this.numCols), c = key % this.numCols;
+            const tile = this.tileArray[r]?.[c];
+            const comp = tile?.getComponent(TileBase);
+            if(tile && (!comp || !isValid(tile, true))) return false;
+            if(comp?.isSpecialTile() && !this.isProgressiveSimpleSpecial(comp)) return false;
+            const statusNode = this.statusArray[r]?.[c];
+            if(statusNode && statusNode.getComponent(StatusBase)?.getStatusType() !== 'bubble') return false;
+        }
+
+        this.progressiveHitAction = {
+            source, booster: false, kind: 'discoball', pending, received: new Set(),
+            holds: new Map(), timers: new Set(), processing: null, processingTile: null,
+            refillRequested: false, isRespawn: false, blocking: false
+        };
+        this.isClickAvailable = false;
+        return true;
+    }
+
+    private resolveProgressiveDiscoball(source: Node, row: number, col: number,
+        expected: Node, reached: boolean): void {
+        const action = this.progressiveHitAction;
+        if(!action || action.kind !== 'discoball' || action.source !== source ||
+            this.winSkipFinalized || !this.activeDiscoballSequences.has(source) ||
+            row < 0 || col < 0 || row >= this.numRows || col >= this.numCols) return;
+        const key = this.progressiveKey(row, col);
+        if(!action.pending.has(key) || action.received.has(key)) return;
+        action.received.add(key);
+        action.processing = key;
+        action.processingTile = expected;
+        try {
+            if(!reached || this.tileArray[row]?.[col] !== expected ||
+                !isValid(expected, true)) return;
+
+            // Do NOT replace this with extraHit: color-ray damage has different
+            // rules for adjacent obstacles and statuses.
+            this.extraHitWithDamage(row, col);
+            if(this.progressiveHitAction !== action || this.winSkipFinalized) return;
+            const cells = [[row, col], [row-1, col], [row+1, col], [row, col-1], [row, col+1]];
+            for(const [r, c] of cells) {
+                if(r < 0 || c < 0 || r >= this.numRows || c >= this.numCols) continue;
+                const tile = this.tileArray[r]?.[c];
+                const comp = tile?.getComponent(TileBase);
+                if(tile && comp && this.isProgressiveSimpleSpecial(comp) &&
+                    (comp as SpecTileBase).isReadyToDestroy()) {
+                    if(comp.getTileType() === 'lamp' && tile.getComponent('LampVFX')?.enabled) {
+                        this.holdProgressiveCell(action, this.progressiveKey(r, c), 0.75);
+                    }
+                    this.tileArray[r][c] = null;
+                    comp.destroyTile(0);
+                }
+                const statusNode = this.statusArray[r]?.[c];
+                const status = statusNode?.getComponent(StatusBase);
+                if(status?.getStatusType() === 'bubble' && status.isReadyToDestroy()) {
+                    this.statusArray[r][c] = null;
+                    status.destroyStatus();
+                }
+            }
+        } catch(error) {
+            console.error('[DISCO PROGRESSIVE] Hit failed; not retrying damage', row, col, error);
+        } finally {
+            action.processing = null;
+            action.processingTile = null;
+            action.pending.delete(key);
+            if(this.progressiveHitAction === action) {
+                this.previewProgressiveFall(action);
+                this.tryFinishProgressive(action);
+            }
+        }
+    }
+
+    private scheduleProgressive(action: ProgressiveHitAction, callback: () => void, delay: number): void {
+        const run = (): void => {
+            action.timers.delete(run);
+            if(this.progressiveHitAction !== action || this.winSkipFinalized) return;
+            callback();
+        };
+        action.timers.add(run);
+        this.scheduleOnce(run, delay);
+    }
+
+    private cancelProgressiveAction(): void {
+        const action = this.progressiveHitAction;
+        this.progressiveHitAction = null;
+        if(!action) return;
+        for(const run of action.timers) this.unschedule(run);
+        action.timers.clear();
+    }
+
+    private dispatchProgressiveHit(source: Node, row: number, col: number,
+        isBonusChain: boolean, delay: number): void {
+        const action = this.progressiveHitAction;
+        if(!action || action.source !== source) {
+            this.extraHit(row, col, isBonusChain, delay);
+            return;
+        }
+        if(row < 0 || col < 0 || row >= this.numRows || col >= this.numCols) return;
+        const key = this.progressiveKey(row, col);
+        if(!action.pending.has(key) || action.received.has(key)) return;
+        action.received.add(key);
+        const hit = (): void => this.applyProgressiveHit(action, row, col, isBonusChain);
+        // Booster callbacks are already at their authored hit moment. The
+        // rocket/bomb emitters instead supply a delay with each synchronous hit.
+        const seconds = Number.isFinite(delay) ? Math.max(0, delay) : 0;
+        if(!action.booster && seconds > 0) this.scheduleProgressive(action, hit, seconds);
+        else hit();
+    }
+
+    private holdProgressiveCell(action: ProgressiveHitAction, key: number, seconds: number): void {
+        if(!Number.isFinite(seconds) || seconds <= 0) return;
+        action.holds.set(key, (action.holds.get(key) ?? 0) + 1);
+        this.scheduleProgressive(action, () => {
+            const count = (action.holds.get(key) ?? 1) - 1;
+            if(count > 0) action.holds.set(key, count);
+            else action.holds.delete(key);
+            this.previewProgressiveFall(action);
+            this.tryFinishProgressive(action);
+        }, seconds);
+    }
+
+    private applyProgressiveHit(action: ProgressiveHitAction, row: number, col: number,
+        isBonusChain: boolean): void {
+        if(this.progressiveHitAction !== action) return;
+        const key = this.progressiveKey(row, col);
+        if(!action.pending.has(key)) return;
+        action.processing = key;
+        action.processingTile = this.tileArray[row]?.[col] ?? null;
+        const tile = action.processingTile;
+        try {
+            // Same damage / status / goal code as before, at the actual hit.
+            this.extraHit(row, col, isBonusChain, 0);
+            if(this.progressiveHitAction !== action) return;
+
+            // Release only the audited single-cell target on its last layer.
+            // No full special/status sweep here, and no reserve consumption.
+            if(tile && this.tileArray[row]?.[col] === tile && isValid(tile, true)) {
+                const comp = tile.getComponent(TileBase);
+                if(comp && this.isProgressiveSimpleSpecial(comp) &&
+                    (comp as SpecTileBase).isReadyToDestroy()) {
+                    if(comp.getTileType() === 'lamp' && tile.getComponent('LampVFX')?.enabled) {
+                        this.holdProgressiveCell(action, key, 0.75);
+                    }
+                    this.tileArray[row][col] = null;
+                    comp.destroyTile(0);
+                }
+            }
+
+            const statusNode = this.statusArray[row]?.[col];
+            const status = statusNode?.getComponent(StatusBase);
+            if(status?.getStatusType() === 'bubble' && status.isReadyToDestroy()) {
+                this.statusArray[row][col] = null;
+                status.destroyStatus();
+            }
+        } catch(error) {
+            // Never retry a partially processed hit (which could double damage).
+            console.error('[PROGRESSIVE HIT] Failed to process cell', row, col, error);
+        } finally {
+            action.processing = null;
+            action.processingTile = null;
+            action.pending.delete(key);
+            if(this.progressiveHitAction === action) {
+                this.previewProgressiveFall(action);
+                this.tryFinishProgressive(action);
+            }
+        }
+    }
+
+    private previewProgressiveFall(action: ProgressiveHitAction): void {
+        if(this.progressiveHitAction !== action || this.winSkipFinalized) return;
+        const moves: {tile: Node; row: number; col: number}[] = [];
+        for(let col = 0; col < this.numCols; col++) {
+            // Multi-cell objects use recursive, cross-column logical gravity.
+            // Do not anticipate their movement until the authoritative refill.
+            if(this.tileArray.some(row => {
+                const spec = row[col]?.getComponent(SpecTileBase);
+                return spec && (spec.isDoubleWidth() || spec.isDoubleHeight() ||
+                    spec.isTripleWidth() || spec.isTripleHeight());
+            })) continue;
+
+            let nextRow = 0;
+            for(let row = 0; row < this.numRows; row++) {
+                const key = this.progressiveKey(row, col);
+                const tile = this.tileArray[row]?.[col];
+                const comp = tile?.getComponent(TileBase);
+                // Unhit cells and intact visual supports are barriers even if
+                // their logical tile has already been removed.
+                const waitingForColorDamage = action.kind === 'discoball' && comp?.isSpecialTile() &&
+                    [[row-1, col], [row+1, col], [row, col-1], [row, col+1]].some(([r, c]) =>
+                        r >= 0 && c >= 0 && r < this.numRows && c < this.numCols &&
+                        action.pending.has(this.progressiveKey(r, c)));
+                if(action.pending.has(key) || action.holds.has(key) || waitingForColorDamage ||
+                    this.statusArray[row]?.[col] || (tile && (!comp ||
+                    !isValid(tile, true) || !comp.isTileShifts() || comp.isEmptyTile() ||
+                    comp.isBonusTile() || (comp.isSpecialTile() && !this.isProgressiveSimpleSpecial(comp))))) {
+                    nextRow = row + 1;
+                    continue;
+                }
+                if(!tile) continue;
+                if(nextRow < row) moves.push({tile, row: nextRow, col});
+                nextRow++;
+            }
+        }
+        // Never setRow/setCol or alter tileArray in this method.
+        this.node.emit('progressive_fall', moves);
+    }
+
+    private requestProgressiveRefill(action: ProgressiveHitAction, isRespawn: boolean, blocking: boolean): void {
+        if(this.progressiveHitAction !== action) return;
+        action.refillRequested = true;
+        action.isRespawn ||= isRespawn;
+        action.blocking ||= blocking;
+        this.tryFinishProgressive(action);
+    }
+
+    private tryFinishProgressive(action: ProgressiveHitAction): void {
+        if(this.progressiveHitAction !== action || action.processing !== null ||
+            !action.refillRequested || action.pending.size || action.holds.size ||
+            (action.kind === 'discoball' && this.activeDiscoballSequences.has(action.source))) return;
+        const {isRespawn, blocking} = action;
+        this.cancelProgressiveAction();
+        if(action.kind === 'discoball') {
+            // Preserve the normal discoball respawn path (including clearing the
+            // single super-ball entry which is placed in bonusPool by legacy code).
+            this.scheduleRespawn(0, blocking);
+            return;
+        }
+        if(!action.booster && action.kind.startsWith('rocket_')) this.clearExtra();
+        // Exactly one authoritative gravity/replenishment after all hits and
+        // solid-support releases. Existing chain/coin/otter logic is untouched.
+        this.spawnNewTiles(isRespawn, blocking);
+    }
+
+    private scheduleChainActivation(callback: () => void): void {
+        const token = {};
+        this.pendingChainCallbacks.add(token);
+        this.scheduleOnce(() => {
+            if(!this.pendingChainCallbacks.has(token)) return;
+            try {
+                if(!this.winSkipFinalized) callback();
+            } finally {
+                this.pendingChainCallbacks.delete(token);
+            }
+        }, this.fallTime);
+    }
 
     extraHit(row: number, col: number, isBonusChain: boolean, delay: number) {
         if(this.winSkipFinalized) return;
@@ -2580,9 +3038,9 @@ export class Field extends Component {
                 };
 
                 if(this.bonusPool.includes(tile)) {
-                    this.scheduleOnce(() => {
+                    this.scheduleChainActivation(() => {
                         activateBonus();
-                    }, this.fallTime);
+                    });
 
                     return;
                 }
@@ -2590,18 +3048,18 @@ export class Field extends Component {
                 this.bonusPool.push(tile);
 
                 if(!this.isBonusPoolActivated) {
-                    this.scheduleOnce(() => {
+                    this.scheduleChainActivation(() => {
                         if(!tile.isValid || !tileComp.isValid) {
                             return;
                         }
 
                         this.activateBonusPool();
-                    }, this.fallTime);
+                    });
                 }
                 else {
-                    this.scheduleOnce(() => {
+                    this.scheduleChainActivation(() => {
                         activateBonus();
-                    }, this.fallTime);
+                    });
                 }
 
                 return;
@@ -2814,8 +3272,9 @@ export class Field extends Component {
 		return false;
 	}
 
-	findAndDestroyMatches(tile: Node, isRespawn: boolean): boolean {
-        if(this.winSkipFinalized) return false;
+	findAndDestroyMatches(tile: Node, isRespawn: boolean, playerInput: boolean = false,
+        orderedPoolStep: boolean = false): boolean {
+        if(this.winSkipFinalized || this.pendingBonusCollection || this.progressiveHitAction) return false;
 
 		if (!tile) {
 			return false;
@@ -2828,7 +3287,7 @@ export class Field extends Component {
 			return false;
 		}
 
-		this.clearExtra();
+		if(!playerInput || !choosenTile.isCommonTile()) this.clearExtra();
 
 		const choosenRow = choosenTile.getRow();
 		const choosenCol = choosenTile.getCol();
@@ -2848,7 +3307,23 @@ export class Field extends Component {
 
 		let isBlockingCombo =
 			!isRespawn || (this.isSuperDiscoballMode && choosenType === 'multi');
+        // A serial bonus-pool step is eligible only when no earlier chain
+        // callback can interrupt its fixed target coordinates. The normal
+        // footprint audit below rejects other bonuses inside the hit area.
+        const poolStage = orderedPoolStep && !playerInput && !isRespawn &&
+            !this.isLevelComplete && !this.isCompleteScheduled && this.isBonusPoolActivated && this.bonusPool.includes(tile) &&
+            !this.pendingChainCallbacks.size;
+        const progressive = (playerInput || poolStage) && isBonus &&
+            (choosenType === 'rocket_vertical' || choosenType === 'rocket_horizontal' || choosenType === 'bomb') &&
+            !choosenTile.getAdjacentTiles(this.tileArray).some((other: Node) =>
+                other?.getComponent(TileBase)?.isBonusTile())
+            ? this.beginProgressiveAction(tile, choosenType, choosenRow, choosenCol, false, poolStage)
+            : null;
+
 		let matches = [];
+        if(playerInput && isBonus && (choosenType === 'multi' || choosenType === 'super')) {
+            this.progressiveDiscoballCandidate = tile;
+        }
 		try {
 			matches = choosenTile.getMatches(
 				this.tileArray,
@@ -2856,8 +3331,21 @@ export class Field extends Component {
 				isBlockingCombo,
 			);
 		} catch (error) {
+            if(progressive && this.progressiveHitAction === progressive) {
+                // In the event of a partial effect, stop its callbacks and
+                // reconcile the already-applied hits rather than leaving a lock.
+                this.cancelProgressiveAction();
+                this.scheduleRespawn(0, false);
+            }
+            const ballAction = this.getCurrentProgressiveAction();
+            if(ballAction?.kind === 'discoball' && ballAction.source === tile) {
+                this.cancelProgressiveAction();
+                this.completeDiscoballSequence(tile, false);
+            }
 			return false;
-		}
+		} finally {
+            if(this.progressiveDiscoballCandidate === tile) this.progressiveDiscoballCandidate = null;
+        }
 
 		let isComboBonus = this.isComboBonus(choosenTile);
 		let isAnimatedCombo = this.isAnimatedCombo(choosenTile);
@@ -2865,6 +3353,15 @@ export class Field extends Component {
         if(matches.length < 2 && !isBonus) {
             return false;
         }
+
+        // Do not split a connected group or change its bonus threshold just
+        // because a member is still in flight. Wait for this group only.
+        if(playerInput && isCommon && matches.some((member: Node) =>
+            !this.isCurrentSettledTile(member))) {
+            return false;
+        }
+
+        if(playerInput && isCommon) this.clearExtra();
 
         if(this.dynamicCandidate && isCommon && matches.length >= 5) {
             this.dynamicCandidate.useful = true;
@@ -2875,179 +3372,166 @@ export class Field extends Component {
 		}
 
 		this.isClickAvailable =
+            !this.progressiveHitAction &&
 			!isComboBonus &&
 			choosenType !== 'multi' &&
 			choosenType !== 'super' &&
 			!isAnimatedCombo;
 
 
-        const shouldAnimateSimpleCollapse =
-            isCommon &&
-            matches.length >= 2 &&
-            matches.length < 5 &&
-            this.tileCollectFxManager !== null;
+        if(isCommon && matches.length >= 2 && matches.length < 5) {
+            // Snapshot before damage: visual FX no longer own the refill.
+            const positions = matches.map((member: Node) => member.worldPosition.clone());
+            const skin = this.getTileCollectSkin(choosenType);
+            const refillVersion = this.otterRefillVersion;
+            const refillToken = {};
+            this.pendingSimpleRefill = refillToken;
+            this.isClickAvailable = false;
 
+            matches.forEach((matchedTile: Node) => {
+                this.giveDamage(matchedTile, choosenType, isBonus, 0);
+            });
 
-        if(shouldAnimateSimpleCollapse) {
+            // Preserve any special-tile/chain respawn already scheduled by damage.
+            // A newer refill or a board reset invalidates this callback.
+            this.scheduleOnce(() => {
+                if(this.pendingSimpleRefill !== refillToken) return;
+                this.pendingSimpleRefill = null;
+                if(this.winSkipFinalized || refillVersion !== this.otterRefillVersion ||
+                    this.isSpawnScheduled) return;
+                this.spawnNewTiles(isRespawn, false);
+            }, 0.065);
 
-            const skin =
-                this.getTileCollectSkin(
-                    choosenType
-                );
-
-
-            const fxStarted =
-                this.tileCollectFxManager.playSimpleGroupCollapse(
-                    matches,
-                    skin,
-                    () => {
-                        this.spawnNewTiles(
-                            isRespawn,
-                            false
-                        );
-                    }
-                );
-
-
-            if(fxStarted) {
-                this.isClickAvailable = false;
-
-                matches.forEach(
-                    (matchedTile) => {
-
-                        this.giveDamage(
-                            matchedTile,
-                            choosenType,
-                            isBonus,
-                            0
-                        );
-
-                    }
-                );
-
-                return true;
+            try {
+                this.tileCollectFxManager?.playSimpleGroupCollapse(positions, skin);
+            } catch(error) {
+                // A failed visual must not suppress the move or the refill.
+                console.warn('[SIMPLE MATCH FX] Failed to start', error);
             }
+            return true;
         }
 
-        const shouldAnimateBonusCreation = isCommon && matches.length >= 5 && this.tileCollectFxManager !== null;
-
-        if(shouldAnimateBonusCreation) {
-            const fxTiles = matches.includes(tile) ? [...matches] : [tile, ...matches];
+        if(isCommon && matches.length >= 5) {
+            const targetWorldPosition = tile.worldPosition.clone();
+            const sourcePositions = matches
+                .filter((member: Node) => member !== tile && isValid(member, true))
+                .map((member: Node) => member.worldPosition.clone());
             const skin = this.getTileCollectSkin(choosenType);
-            let spawnedBonus: Node = null;
-
             const isBombCreation = matches.length >= 7 && matches.length < 9;
+            const bonusFxType = matches.length >= 9 ? 'discoball' :
+                matches.length < 7 &&
+                    (potentialBonus === 'rocket_horizontal' || potentialBonus === 'rocket_vertical')
+                    ? potentialBonus as 'rocket_horizontal' | 'rocket_vertical'
+                    : null;
 
-            let bonusFxType: 'rocket_horizontal' | 'rocket_vertical' | 'discoball' | null = null;
-
-            if(matches.length >= 9) {
-                bonusFxType = 'discoball';
-            }
-            else if(matches.length >= 5 && matches.length < 7) {
-                if(potentialBonus === 'rocket_horizontal') {
-                    bonusFxType = 'rocket_horizontal';
-                }
-                else if(potentialBonus === 'rocket_vertical') {
-                    bonusFxType = 'rocket_vertical';
-                }
-            }
-
-            console.log(`[TILE COLLECT] matches=${matches.length}, potentialBonus=${potentialBonus}, bonusFxType=${bonusFxType}`);
-
-            const fxStarted = this.tileCollectFxManager.playBonusGroupCollect(
-                fxTiles,
-                tile,
-                skin,
-
-                () => {
-                    if(matches.length >= 9) {
-                        spawnedBonus = this.spawnDiscoball(
-                            choosenRow,
-                            choosenCol
-                        );
+            // Reserve the creation until the final absorb (or the watchdog).
+            // Damage and all gameplay coordinates are captured exactly once.
+            let cancelVisual: (() => void) | null = null;
+            const pending = {
+                cancel: () => {
+                    this.unschedule(watchdog);
+                    this.unschedule(finishNextFrame);
+                    try {
+                        cancelVisual?.();
+                    } catch(error) {
+                        console.warn('[BONUS COLLECT] FX cleanup failed', error);
                     }
-                    else if(matches.length >= 7) {
-                        spawnedBonus = this.spawnBomb(
-                            choosenRow,
-                            choosenCol
-                        );
-                    }
-                    else {
-                        spawnedBonus = this.spawnRocket(
-                            choosenRow,
-                            choosenCol,
-                            potentialBonus
-                        );
-                    }
+                },
+                isRespawn,
+                blocking: false
+            };
 
-                    if(spawnedBonus?.isValid) {
+            const finish = (): void => {
+                if(this.pendingBonusCollection !== pending) return;
+                this.pendingBonusCollection = null;
+                pending.cancel();
+                if(this.winSkipFinalized || !isValid(this.node, true)) return;
+
+                const spawnedBonus = matches.length >= 9
+                    ? this.spawnDiscoball(choosenRow, choosenCol)
+                    : matches.length >= 7
+                        ? this.spawnBomb(choosenRow, choosenCol)
+                        : this.spawnRocket(choosenRow, choosenCol, potentialBonus);
+
+                try {
+                    if(isValid(spawnedBonus, true)) {
                         const bonusUi = spawnedBonus.getComponent(UITile);
-
                         if(bonusUi) {
                             bonusUi.keepSpineVisible = true;
-
+                            // Already resets both movement flags and the phase-1 fall.
                             bonusUi.prepareBonusSpawnAtCell();
                         }
 
                         if(matches.length >= 9) {
                             const disco = spawnedBonus.getComponent(Discoball);
-
                             if(disco?.discoballSpine?.node?.isValid) {
-                                this.followBonusSpawnVisual(
-                                    spawnedBonus,
-                                    disco.discoballSpine.node,
-                                    true
-                                );
+                                this.followBonusSpawnVisual(spawnedBonus, disco.discoballSpine.node, true);
                             }
-                        }
-                        else if(matches.length >= 7) {
+                        } else if(matches.length >= 7) {
                             const bomb = spawnedBonus.getComponent(Bomb);
-
                             if(bomb) {
                                 bomb.playSpawnAnimation();
-
-                                this.followBonusSpawnVisual(
-                                    spawnedBonus,
-                                    bomb.bombSpine?.node
-                                );
+                                this.followBonusSpawnVisual(spawnedBonus, bomb.bombSpine?.node);
                             }
-                        }
-                        else {
+                        } else {
                             const rocket = spawnedBonus.getComponent(Rocket);
-
                             if(rocket) {
                                 rocket.playSpawnAnimation();
-
-                                this.followBonusSpawnVisual(
-                                    spawnedBonus,
-                                    rocket.spawnSpine?.node
-                                );
+                                this.followBonusSpawnVisual(spawnedBonus, rocket.spawnSpine?.node);
                             }
                         }
                     }
+                } catch(error) {
+                    console.warn('[BONUS COLLECT] Spawn visual failed', error);
+                }
 
-                    this.spawnNewTiles(isRespawn, false);
+                // Refill immediately, without waiting for the bonus appearance.
+                // Keep all existing support, reserve and chain safeguards.
+                this.spawnNewTiles(pending.isRespawn, pending.blocking);
+            };
 
-                    return spawnedBonus;
-                },
+            const watchdog = (): void => {
+                if(this.pendingBonusCollection !== pending) return;
+                console.warn('[BONUS COLLECT] 420 ms watchdog; continuing refill');
+                finish();
+            };
+            const finishNextFrame = (): void => finish();
 
-                () => {},
+            this.pendingBonusCollection = pending;
+            this.isClickAvailable = false;
+            matches.forEach((member: Node) => {
+                this.giveDamage(member, choosenType, isBonus, 0);
+            });
 
-                () => {},
+            // Field owns the timer, not the optional FX component.
+            if(this.pendingBonusCollection !== pending) return true;
+            this.scheduleOnce(watchdog, 0.42);
 
-                isBombCreation,
-                bonusFxType
-            );
+            let starting = true;
+            const visualComplete = (): void => {
+                // Some missing/interrupted animations report completion synchronously.
+                // Let onTileClick account for the move before a synchronous refill.
+                if(this.pendingBonusCollection !== pending) return;
+                if(starting) this.scheduleOnce(finishNextFrame, 0);
+                else finish();
+            };
 
-            if(fxStarted) {
-                this.isClickAvailable = false;
-
-                matches.forEach((matchedTile) => {
-                    this.giveDamage(matchedTile, choosenType, isBonus, 0);
-                });
-
-                return true;
+            try {
+                cancelVisual = this.tileCollectFxManager?.playBonusGroupCollect(
+                    sourcePositions, targetWorldPosition, skin,
+                    visualComplete, isBombCreation, bonusFxType
+                ) ?? null;
+            } catch(error) {
+                console.warn('[BONUS COLLECT] Failed to start FX', error);
             }
+            starting = false;
+
+            if(this.pendingBonusCollection !== pending) {
+                cancelVisual?.();
+            } else if(!cancelVisual) {
+                this.scheduleOnce(finishNextFrame, 0);
+            }
+            return true;
         }
 
         matches.forEach((matchedTile) => {
@@ -3062,41 +3546,22 @@ export class Field extends Component {
         });
 
 
-        if(isCommon) {
-
-            if(matches.length >= 9) {
-
-                this.spawnDiscoball(
-                    choosenRow,
-                    choosenCol
-                );
-
-            }
-            else if(matches.length >= 7) {
-
-                this.spawnBomb(
-                    choosenRow,
-                    choosenCol
-                );
-
-            }
-            else if(matches.length >= 5) {
-
-                this.spawnRocket(
-                    choosenRow,
-                    choosenCol,
-                    potentialBonus
-                );
-
-            }
-        }
-
 		if (matches.length > 0 || isBonus) {
             if (
                 (isComboBonus || choosenType === 'multi' || isAnimatedCombo) &&
                 isRespawn
             ) {
                 isRespawn = false;
+            }
+
+            if(progressive && this.progressiveHitAction === progressive) {
+                this.requestProgressiveRefill(progressive, isRespawn, false);
+                return true;
+            }
+            const ballAction = this.getCurrentProgressiveAction();
+            if(ballAction?.kind === 'discoball' && ballAction.source === tile) {
+                this.requestProgressiveRefill(ballAction, isRespawn, false);
+                return true;
             }
 
             const isSingleBomb =
@@ -3264,6 +3729,17 @@ export class Field extends Component {
 	spawnNewTiles(isRespawn: boolean, isBlockingInactionEffect: boolean) {
         if(this.winSkipFinalized) return;
 
+        if(this.progressiveHitAction) {
+            this.requestProgressiveRefill(this.progressiveHitAction, isRespawn, isBlockingInactionEffect);
+            return;
+        }
+
+        if(this.pendingBonusCollection) {
+            this.pendingBonusCollection.isRespawn ||= isRespawn;
+            this.pendingBonusCollection.blocking ||= isBlockingInactionEffect;
+            return;
+        }
+
         if(this.activeDiscoballSequences.size > 0) {
             this.discoballPendingBlockingInaction =
                 this.discoballPendingBlockingInaction || isBlockingInactionEffect;
@@ -3424,7 +3900,7 @@ export class Field extends Component {
 		this.tryToSpawnButlerBonuses();
 
 		this.scheduleOnce(() => {
-            if(this.winSkipFinalized) return;
+            if(this.winSkipFinalized || otterRefillVersion !== this.otterRefillVersion) return;
 
 			//buggy
 			for (let col = 0; col < this.numCols; col++) {
@@ -3665,6 +4141,19 @@ export class Field extends Component {
         this.shouldActivateBonusPoolAfterDiscoball = false;
         this.discoballPendingBlockingInaction = false;
 
+        const progressive = this.progressiveHitAction;
+        if(progressive?.kind === 'discoball' && progressive.source === tileNode) {
+            // All line callbacks (including explicit skips) should have
+            // resolved their coordinates. Never damage a cell again here.
+            if(progressive.pending.size) {
+                console.warn('[DISCO PROGRESSIVE] Unresolved cells at finish', progressive.pending.size);
+                progressive.pending.clear();
+                this.previewProgressiveFall(progressive);
+            }
+            this.requestProgressiveRefill(progressive, true, shouldBlockInaction);
+            return;
+        }
+
         if(this.isBonusPoolActivated) {
             this.spawnNewTiles(false, true);
             return;
@@ -3680,6 +4169,19 @@ export class Field extends Component {
 
 	scheduleRespawn(timeToRespawn: number, isBlockingInactionEffect: boolean) {
         if(this.winSkipFinalized) return;
+
+        if(this.progressiveHitAction) {
+            this.requestProgressiveRefill(this.progressiveHitAction, true, isBlockingInactionEffect);
+            return;
+        }
+
+        if(this.pendingBonusCollection) {
+            this.pendingBonusCollection.isRespawn = true;
+            this.pendingBonusCollection.blocking ||= isBlockingInactionEffect;
+            // Do not shorten a required special-tile/chain respawn delay.
+            this.waitForSupportRelease(timeToRespawn);
+            return;
+        }
 
         if(this.activeDiscoballSequences.size > 0) {
             this.discoballPendingBlockingInaction =
@@ -4229,28 +4731,65 @@ export class Field extends Component {
         }
     }
 
+    private isCurrentSettledTile(tile: Node): boolean {
+        if(!isValid(tile, true) || !tile.activeInHierarchy) return false;
+        const comp = tile.getComponent(TileBase);
+        if(!comp || this.getTile(comp.getRow(), comp.getCol()) !== tile) return false;
+        return !tile.getComponent(UITile)?.isVisualMoving();
+    }
+
+    private hasMovingBoardTiles(): boolean {
+        return this.tileArray.some(row => row.some(tile =>
+            isValid(tile, true) &&
+            !tile.getComponent(TileBase)?.isEmptyTile() &&
+            tile.getComponent(UITile)?.isVisualMoving()));
+    }
+
 	onTileClick(tile: Node) {
 		if (
 			!this.isClickAvailable ||
 			tile === null ||
 			this.isLevelComplete ||
-			this.isBonusPoolActivated ||
-			this.isTutorialActive
+			this.isBonusPoolActivated
 		) {
 			this.node.emit('game_state', this.tileArray, this.statusArray);
 
 			return;
 		}
 
-		const tileComponent = tile.getComponent(TileBase);
+        if(this.progressiveHitAction || this.pendingSimpleRefill || this.pendingBonusCollection || this.isSpawnScheduled || this.pendingCoinSpawn ||
+            this.activeDiscoballSequences.size > 0 || this.bonusPool.length > 0 ||
+            this.activeSupportReleaseWaits.size > 0 || this.activeCoinCollects.size > 0 ||
+            this.activeOtterBubbleFlights.size > 0 ||
+            (this.dynamicPending && this.dynamicSpawnController.isEnabled()) ||
+            this.checkIfAnyBonusActivated()) return;
+
+        if(!this.isCurrentSettledTile(tile)) return;
+
+        const tileComponent = tile.getComponent(TileBase);
+
+        // Phase 1 permits independent settled groups during ordinary gravity.
+        // Keep bonus/booster targeting stable until progressive hits are implemented.
+        if((tileComponent.isBonusTile() ||
+            this.boosters.some(booster => booster.isBoosterActive())) &&
+            this.hasMovingBoardTiles()) return;
+
+        // Close the tutorial synchronously, then continue THIS normal tap.
+        this.dismissTutorialForInput();
 
 		for (let i = 0; i < this.boosters.length; i++) {
 			if (this.boosters[i].isBoosterActive()) {
 				this.isClickAvailable = false;
-				this.boosters[i].useActiveBooster(
+                const booster = this.boosters[i];
+                const action = this.beginProgressiveAction(booster.node, booster.getActiveBooster(),
+                    tileComponent.getRow(), tileComponent.getCol(), true);
+                const epoch = this.progressiveBoardEpoch;
+				booster.useActiveBooster(
 					this.tileArray,
 					tileComponent.getRow(),
 					tileComponent.getCol(),
+                    () => epoch === this.progressiveBoardEpoch && !this.winSkipFinalized &&
+                        (!action || this.progressiveHitAction === action),
 				);
 
 				this.node.emit('game_state', this.tileArray, this.statusArray);
@@ -4287,7 +4826,7 @@ export class Field extends Component {
 
 
 		this.dynamicBeginClick(tileComponent);
-        let isMatchesFound = this.findAndDestroyMatches(tile, true);
+        let isMatchesFound = this.findAndDestroyMatches(tile, true, true);
         this.dynamicFinishClick(isMatchesFound);
 
 		if (isMatchesFound) {
@@ -5090,6 +5629,14 @@ export class Field extends Component {
 	centrate() {
 		this.node.emit('centrate', this.tileArray);
 	}
+
+    private dismissTutorialForInput(): void {
+        if (!this.isTutorialActive) return;
+
+        this.node.emit('tutorial_dismiss');
+        // Also release the field when the tutorial UI is unavailable.
+        if (this.isTutorialActive) this.resetTutorial();
+    }
 
 	resetTutorial() {
 		if (!this.isTutorialActive) {

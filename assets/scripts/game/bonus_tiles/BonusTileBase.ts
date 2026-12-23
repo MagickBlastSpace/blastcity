@@ -360,9 +360,11 @@ export class BonusTileBase extends TileBase {
         end: Vec2,
         skinName: string = 'blue',
         animationName: 'light_color_1' | 'light_color_2' = 'light_color_1',
-        onFinished?: (reached: boolean) => void
+        onFinished?: (reached: boolean) => void,
+        fadeAfterImpact?: number,
+        onCloseReady?: (close: () => void) => void
     ): void {
-        this.node.emit('render_line', start, end, skinName, animationName, onFinished);
+        this.node.emit('render_line', start, end, skinName, animationName, onFinished, fadeAfterImpact, onCloseReady);
     }
 
 

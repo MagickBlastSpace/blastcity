@@ -299,6 +299,18 @@ export class Bomb extends BonusTileBase {
         totalTime = totalTime < this.disco_combo_time ? this.disco_combo_time : totalTime;
 
         const discoComp = field[this.comboPosition.x]?.[this.comboPosition.y]?.getComponent(Discoball);
+        if(discoComp) {
+            const partnerRow = this.comboPosition.x;
+            const partnerCol = this.comboPosition.y;
+            discoComp.startPartnerBonusCombo(field, tiles, tile => this.changeTile(tile), () => {
+                if(!isValid(this.node, true)) return;
+                this.node.emit("extra_hit", this.row, this.col, false, 0);
+                this.node.emit("extra_hit", partnerRow, partnerCol, false, 0);
+            });
+            this.playComboSound();
+            return matches;
+        }
+
 
         for(let i = 0; i < tiles.length; i++) {
             this.scheduleOnce(() => {

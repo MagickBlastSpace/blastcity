@@ -1,4 +1,4 @@
-import { _decorator, Component, isValid, sp, Vec3 } from 'cc';
+import { _decorator, Component, isValid, sp, Vec3, UIOpacity, tween, Tween } from 'cc';
 
 const { ccclass, property } = _decorator;
 
@@ -9,20 +9,25 @@ export class UIDiscoballLine extends Component {
     lineSpine: sp.Skeleton = null;
 
     @property
-    referenceLength: number = 720;
+    referenceLength: number = 765;
+
+    @property
+    referenceLengthColor2: number = 805;
 
     @property
     lineThicknessScale: number = 0.7;
 
     private onFinished: ((reached: boolean) => void) | null = null;
     private isFinished: boolean = false;
+    private fadeOpacity: UIOpacity | null = null;
 
     setLinePositions(
         startPos: Vec3,
         endPos: Vec3,
         skinName: string = 'blue',
-        animationName: 'line_color_1' | 'line_color_2' = 'line_color_1',
-        onFinished?: (reached: boolean) => void
+        animationName: 'light_color_1' | 'light_color_2' = 'light_color_1',
+        onFinished?: (reached: boolean) => void,
+        fadeAfterImpact?: number
     ): void {
         this.onFinished = onFinished ?? null;
         this.isFinished = false;
@@ -50,11 +55,10 @@ export class UIDiscoballLine extends Component {
         const visualNode = this.lineSpine.node;
         visualNode.setPosition(0, 0, 0);
         visualNode.setRotationFromEuler(0, 0, 0);
-        visualNode.setScale(
-            distance / Math.max(this.referenceLength, 0.001),
-            this.lineThicknessScale,
-            1
-        );
+
+        const animationReferenceLength = animationName === 'light_color_2' ? this.referenceLengthColor2 : this.referenceLength;
+
+        visualNode.setScale( distance / Math.max(animationReferenceLength, 0.001), this.lineThicknessScale, 1 );
 
         visualNode.active = true;
         this.lineSpine.enabled = true;
@@ -78,6 +82,23 @@ export class UIDiscoballLine extends Component {
 
             this.lineSpine.setTrackCompleteListener(track, () => this.finish(true));
 
+            // Fade during the last 65ms of the flight, not after the hit.
+            // Legacy rays still finish at their original Spine callback.
+            if(skinName !== 'white' && fadeAfterImpact !== undefined &&
+                Number.isFinite(fadeAfterImpact) && fadeAfterImpact >= 0) {
+                const fadeDuration = Math.min(0.065, fadeAfterImpact);
+                this.scheduleOnce(() => {
+                    if(this.isFinished || !isValid(this.node, true)) return;
+                    const opacity = visualNode.getComponent(UIOpacity) ?? visualNode.addComponent(UIOpacity);
+                    this.fadeOpacity = opacity;
+                    tween(opacity)
+                        .to(fadeDuration, {opacity: 0})
+                        .start();
+                }, Math.max(0, fadeAfterImpact - fadeDuration));
+                // Hard cutoff at impact even if tween/Spine completion is lost.
+                this.scheduleOnce(() => this.finish(true), fadeAfterImpact);
+            }
+
             console.log('[DISCO SPINE LINE]', {
                 skin: skinName,
                 animation: animationName,
@@ -91,14 +112,29 @@ export class UIDiscoballLine extends Component {
         }
     }
 
+    /** Close a single line without depending on its animation lifecycle. */
+    public closeAtImpact(): void {
+        this.finish(true);
+    }
+
+    /** Sequence already resolved: remove stale visuals without extra damage. */
+    public discard(): void {
+        this.onFinished = null;
+        this.finish(false);
+    }
+
     private finish(reached: boolean): void {
         if(this.isFinished) return;
 
         this.isFinished = true;
+        if(this.fadeOpacity) Tween.stopAllByTarget(this.fadeOpacity);
+        this.fadeOpacity = null;
 
         const callback = this.onFinished;
         this.onFinished = null;
 
+        // Cocos destroy() is deferred. Disable the render node immediately.
+        if(isValid(this.node, true)) this.node.active = false;
         try {
             callback?.(reached);
         } finally {
@@ -109,6 +145,8 @@ export class UIDiscoballLine extends Component {
     }
 
     onDestroy(): void {
+        if(this.fadeOpacity) Tween.stopAllByTarget(this.fadeOpacity);
+        this.fadeOpacity = null;
         if(this.isFinished) return;
         this.isFinished = true;
         const callback = this.onFinished;

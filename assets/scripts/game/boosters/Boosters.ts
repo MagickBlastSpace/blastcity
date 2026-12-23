@@ -85,12 +85,13 @@ export class Boosters extends Component {
     }
 
 
-    useActiveBooster(field: Node[][], row: number, col: number) {
+    useActiveBooster(field: Node[][], row: number, col: number, isCurrent: () => boolean = () => true) {
         switch(this.activeBooster) {
             case "hammer":
                 this.node.emit("booster_activation", this.activeBooster, row, col);
 
                 this.scheduleOnce(() => {
+                    if(!isCurrent()) return;
                     this.singleExtraHit(row, col);
                 }, this.timeHammer);
 
@@ -124,6 +125,7 @@ export class Boosters extends Component {
                             (numCols > 1 ? i / (numCols - 1) : 0);
 
                     this.scheduleOnce(() => {
+                        if(!isCurrent()) return;
                         console.log('[BROOM] HIT', {
                             row,
                             col: i,
@@ -166,6 +168,7 @@ export class Boosters extends Component {
                         : sweepStart + (sweepEnd - sweepStart) * (numRows > 1 ? i / (numRows - 1) : 0);
 
                     this.scheduleOnce(() => {
+                        if(!isCurrent()) return;
                         console.log('[WAND CAST] HIT', {
                             row: hitRow,
                             col,

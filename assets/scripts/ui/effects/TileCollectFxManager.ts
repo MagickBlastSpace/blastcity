@@ -69,349 +69,149 @@ export class TileCollectFxManager extends Component {
 
 
     public playSimpleGroupCollapse(
-        tileNodes: Node[],
-        skin: TileCollectSkin,
-        onComplete?: () => void
+        positions: Vec3[],
+        skin: TileCollectSkin
     ): boolean {
-
-        if(
-            !tileNodes ||
-            tileNodes.length === 0 ||
-            !this.tileCollectFxPrefab ||
-            !this.fxLayer
-        ) {
-            return false;
-        }
-
-
-        const positions =
-            tileNodes.map(
-                tile =>
-                    tile.worldPosition.clone()
-            );
-
-
-        let completedCount = 0;
-
+        if(!positions?.length || !this.tileCollectFxPrefab ||
+            !isValid(this.fxLayer, true)) return false;
 
         for(const worldPosition of positions) {
+            const fx = this.createFx(worldPosition, skin);
+            if(!fx) continue;
 
-            const fx =
-                this.createFx(
-                    worldPosition,
-                    skin,
-                );
+            const cleanup = (): void => {
+                if(isValid(fx.node, true)) fx.node.destroy();
+            };
 
-
-            if(!fx) {
-
-                completedCount++;
-
-                if(
-                    completedCount ===
-                    positions.length
-                ) {
-                    onComplete?.();
-                }
-
-                continue;
-            }
-
-
+            // Visual cleanup only. Even a missing Spine completion cannot
+            // prevent the field from refilling.
+            this.scheduleOnce(cleanup, 2);
             fx.playCollapse(() => {
-
-                if(fx.node && fx.node.isValid) {
-                    fx.node.destroy();
-                }
-
-                completedCount++;
-
-
-                if(
-                    completedCount ===
-                    positions.length
-                ) {
-                    onComplete?.();
-                }
-
+                this.unschedule(cleanup);
+                cleanup();
             });
         }
-
-
         return true;
     }
 
 
+    // Returns a cancellation handle; Field owns the gameplay watchdog.
+    // The positions are snapshots, so FX never depend on destroyed tile nodes.
     public playBonusGroupCollect(
-        tileNodes: Node[],
-        clickedTile: Node,
+        sourcePositions: Vec3[],
+        targetWorldPosition: Vec3,
         skin: TileCollectSkin,
-        onAllArrived?: () => Node | null,
-        onFinalAbsorbComplete?: () => void,
-        onVisualComplete?: () => void,
+        onComplete: () => void,
         useBombFx: boolean = false,
         bonusFxType: 'rocket_horizontal' | 'rocket_vertical' | 'discoball' | null = null,
-    ): boolean {
+    ): (() => void) | null {
+        if(!this.tileCollectFxPrefab || !isValid(this.fxLayer, true)) return null;
 
-        if(
-            !clickedTile?.isValid ||
-            !tileNodes ||
-            tileNodes.length === 0 ||
-            !this.tileCollectFxPrefab ||
-            !this.fxLayer ||
-            !isValid(this.fxLayer, true)
-        ) {
-            return false;
-        }
-
-        const targetWorldPosition = clickedTile.worldPosition.clone();
-        const sourcePositions: Vec3[] = [];
-
-        for(const tile of tileNodes) {
-            if(!tile?.isValid || tile === clickedTile) {
-                continue;
-            }
-
-            sourcePositions.push(tile.worldPosition.clone());
-        }
-
-        const targetFx = this.createFx(targetWorldPosition, skin);
-
-        if(!targetFx) {
-            return false;
-        }
-
-        let arrivedCount = 0;
+        const speed = 2.15;
+        const visuals = new Set<TileCollectFx>();
+        let finished = false;
+        let remaining = sourcePositions.length;
         let targetReady = false;
-        let targetAborted = false;
-        let absorbInProgress = false;
-        let pendingAbsorbs = 0;
-        let isFinished = false;
+        let targetCanAbsorb = false;
+        let absorbStarted = false;
 
-        const finishCollection = (): void => {
-            if (isFinished) return;
-
-            isFinished = true;
-            absorbInProgress = false;
-            pendingAbsorbs = 0;
-
-            const targetNode = targetFx.node;
-
-            if (targetNode && isValid(targetNode, true)) {
-                Tween.stopAllByTarget(targetNode);
-                targetNode.active = false;
-                targetNode.destroy();
+        const dispose = (fx: TileCollectFx): void => {
+            visuals.delete(fx);
+            if(isValid(fx.node, true)) {
+                Tween.stopAllByTarget(fx.node);
+                fx.node.active = false;
+                fx.node.destroy();
             }
-
-            onAllArrived?.();
-            onFinalAbsorbComplete?.();
-            onVisualComplete?.();
-
-            console.log('[BONUS COLLECT COMPLETE]', {
-                arrived: arrivedCount,
-                total: sourcePositions.length,
-                targetAborted,
-                bonusFxType,
-                useBombFx
-            });
         };
 
-        const tryFinishCollection = (): void => {
-            if (isFinished) return;
-
-            if (!targetReady && !targetAborted) return;
-
-            if (arrivedCount < sourcePositions.length) return;
-
-            if (
-                !targetAborted &&
-                (pendingAbsorbs > 0 || absorbInProgress)
-            ) {
-                return;
-            }
-
-            finishCollection();
+        const cancel = (): void => {
+            if(finished) return;
+            finished = true; // Set before destroying: Spine may emit interrupt/end.
+            for(const fx of Array.from(visuals)) dispose(fx);
         };
 
-        const abortTargetVisual = (reason: string): void => {
-            if (isFinished || targetAborted) return;
-
-            targetAborted = true;
-            absorbInProgress = false;
-            pendingAbsorbs = 0;
-
-            console.warn(
-                `[BONUS COLLECT] Target visual aborted: ${reason}`
-            );
-
-            const targetNode = targetFx.node;
-
-            if (targetNode && isValid(targetNode, true)) {
-                Tween.stopAllByTarget(targetNode);
-                targetNode.active = false;
-                targetNode.destroy();
-            }
-
-            tryFinishCollection();
+        const finish = (): void => {
+            if(finished) return;
+            cancel();
+            onComplete();
         };
 
-        const playNextAbsorb = (): void => {
-            if (
-                isFinished ||
-                targetAborted ||
-                !targetReady ||
-                absorbInProgress
-            ) {
-                return;
-            }
+        try {
+            const targetFx = this.createFx(targetWorldPosition, skin);
+            if(!targetFx) return null;
+            visuals.add(targetFx);
+            if(targetFx.skeleton) targetFx.skeleton.timeScale = speed;
 
-            if (pendingAbsorbs <= 0) {
-                tryFinishCollection();
-                return;
-            }
-
-            if (!targetFx.node || !isValid(targetFx.node, true)) {
-                abortTargetVisual('target node unavailable');
-                return;
-            }
-
-            pendingAbsorbs--;
-            absorbInProgress = true;
-
-            targetFx.playAbsorb((completed) => {
-                if (isFinished || targetAborted) return;
-
-                absorbInProgress = false;
-
-                if (!completed) {
-                    abortTargetVisual('absorb interrupted');
+            const tryAbsorb = (): void => {
+                if(finished || absorbStarted || !targetReady || remaining > 0) return;
+                absorbStarted = true;
+                if(!targetCanAbsorb || !isValid(targetFx.node, true)) {
+                    finish();
                     return;
                 }
+                // Exactly one final absorb, irrespective of group size.
+                targetFx.playAbsorb(() => finish());
+            };
 
-                if (!targetFx.node || !isValid(targetFx.node, true)) {
-                    abortTargetVisual('target destroyed after absorb');
-                    return;
-                }
-
-                targetFx.playTravel();
-
-                playNextAbsorb();
-                tryFinishCollection();
+            targetFx.playCollapse(completed => {
+                if(finished || targetReady) return;
+                targetReady = true;
+                targetCanAbsorb = completed && isValid(targetFx.node, true);
+                if(targetCanAbsorb) targetFx.playTravel();
+                tryAbsorb();
             });
-        };
 
-        const registerArrival = (): void => {
-            if (isFinished) return;
-
-            arrivedCount++;
-
-            if (!targetAborted) {
-                pendingAbsorbs++;
-            }
-
-            playNextAbsorb();
-            tryFinishCollection();
-        };
-
-        targetFx.playCollapse((completed) => {
-            if (isFinished || targetAborted) return;
-
-            if (
-                !completed ||
-                !targetFx.node ||
-                !isValid(targetFx.node, true)
-            ) {
-                abortTargetVisual('initial collapse interrupted');
-                return;
-            }
-
-            targetReady = true;
-            targetFx.playTravel();
-
-            playNextAbsorb();
-            tryFinishCollection();
-        });
-
-        for(const sourceWorldPosition of sourcePositions) {
-
-            const sourceFx = this.createFx(
-                sourceWorldPosition,
-                skin,
-                useBombFx,
-                bonusFxType
+            const targetLocalPosition = this.worldToFxLayer(targetWorldPosition);
+            const hasDirectionalPrefab = !!(
+                (useBombFx && this.bombCollectFxPrefab) ||
+                (bonusFxType === 'rocket_horizontal' && this.rocketHorizontalCollectFxPrefab) ||
+                (bonusFxType === 'rocket_vertical' && this.rocketVerticalCollectFxPrefab) ||
+                (bonusFxType === 'discoball' && this.discoballCollectFxPrefab)
             );
 
-            if(!sourceFx) {
-                registerArrival();
-                continue;
-            }
+            // No per-source delay and no sequential absorb queue.
+            for(const sourcePosition of sourcePositions) {
+                if(finished) break;
+                const fx = this.createFx(sourcePosition, skin, useBombFx, bonusFxType);
+                if(!fx) {
+                    remaining--;
+                    tryAbsorb();
+                    continue;
+                }
+                visuals.add(fx);
+                if(fx.skeleton) fx.skeleton.timeScale = speed;
+                this.rotateFxTowardsTarget(fx.node, targetLocalPosition);
 
-            const targetLocalPosition =
-                this.worldToFxLayer(targetWorldPosition);
+                let arrived = false;
+                const arrive = (): void => {
+                    if(finished || arrived) return;
+                    arrived = true;
+                    dispose(fx);
+                    remaining--;
+                    tryAbsorb();
+                };
 
-            if(useBombFx || bonusFxType !== null) {
-
-                this.rotateFxTowardsTarget(
-                    sourceFx.node,
-                    targetLocalPosition
-                );
-
-                sourceFx.playCollapse((completed) => {
-                    if (!completed) {
-                        console.warn('[BONUS COLLECT] Source collapse interrupted');
+                fx.playCollapse(completed => {
+                    if(finished || arrived) return;
+                    if(!completed || hasDirectionalPrefab || !isValid(fx.node, true)) {
+                        arrive();
+                        return;
                     }
-
-                    if (sourceFx.node?.isValid) {
-                        sourceFx.node.destroy();
+                    // Generic prefab fallback: keep the original travelling motion,
+                    // but shorten it by the same factor as the Spine animation.
+                    fx.travelTo(targetLocalPosition, this.travelDuration / speed, arrive);
+                    if(!arrived && !finished) {
+                        this.shrinkSourceDuringTravel(fx, this.travelDuration / speed);
                     }
-
-                    registerArrival();
                 });
-
-                continue;
             }
 
-            sourceFx.playCollapse((completed) => {
-                if (isFinished || !completed) {
-                    if (!completed) {
-                        console.warn('[BONUS COLLECT] Source collapse interrupted');
-                    }
-
-                    if (sourceFx.node?.isValid) {
-                        sourceFx.node.destroy();
-                    }
-
-                    if (!isFinished) {
-                        registerArrival();
-                    }
-
-                    return;
-                }
-
-                sourceFx.travelTo(
-                    targetLocalPosition,
-                    this.travelDuration,
-                    (travelCompleted) => {
-                        if (!travelCompleted) {
-                            console.warn('[BONUS COLLECT] Source travel interrupted');
-                        }
-
-                        if (sourceFx.node?.isValid) {
-                            sourceFx.node.destroy();
-                        }
-
-                        registerArrival();
-                    }
-                );
-
-                this.shrinkSourceDuringTravel(
-                    sourceFx,
-                    this.travelDuration
-                );
-            });
+            return cancel;
+        } catch(error) {
+            cancel();
+            console.warn('[BONUS COLLECT] FX unavailable; continuing without visuals', error);
+            return null;
         }
-
-        return true;
     }
 
     private createFx(
